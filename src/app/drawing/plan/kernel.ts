@@ -171,10 +171,12 @@ export function openingSymbol(f: WallFrame, o: Opening): OpeningSymbol {
       arcs.push(arc(tipB, P(c, face), r, sweepFlag(1)));
     } else {
       const r = o.width;
-      const hinge = P(s0, face);
+      // The leaf hangs on either jamb; the arc runs to the other one.
+      const onEnd = o.hinge === 'end';
+      const hinge = P(onEnd ? s1 : s0, face);
       const tip = add(hinge, mul(f.n, side * r));
       leaves.push([hinge, tip]);
-      arcs.push(arc(tip, P(s1, face), r, sweepFlag(-1)));
+      arcs.push(arc(tip, P(onEnd ? s0 : s1, face), r, sweepFlag(onEnd ? 1 : -1)));
     }
   }
 
@@ -206,6 +208,25 @@ export function roomTag(room: Room): RoomTag {
   };
 }
 
+/**
+ * Where a room's name goes: as near its middle as it can be without lying on furniture, a door's
+ * swing or a stair.
+ */
+export function placeRoomTag(tag: RoomTag, blocks: { x0: number; y0: number; x1: number; y1: number }[], w: number, h: number): Vec {
+  const xs = tag.room.polygon.map((p) => p.x);
+  const ys = tag.room.polygon.map((p) => p.y);
+  const b = { x0: Math.min(...xs) + 0.15, x1: Math.max(...xs) - 0.15, y0: Math.min(...ys) + 0.15, y1: Math.max(...ys) - 0.15 };
+  let best = { at: tag.at, score: Infinity };
+  for (let x = b.x0 + w / 2; x <= b.x1 - w / 2 + 1e-6; x += 0.15)
+    for (let y = b.y0 + h / 2; y <= b.y1 - h / 2 + 1e-6; y += 0.15) {
+      let over = 0;
+      for (const k of blocks) over += Math.max(0, Math.min(x + w / 2, k.x1) - Math.max(x - w / 2, k.x0)) * Math.max(0, Math.min(y + h / 2, k.y1) - Math.max(y - h / 2, k.y0));
+      const score = over * 25 + Math.hypot(x - tag.at.x, y - tag.at.y);
+      if (score < best.score) best = { at: { x, y }, score };
+    }
+  return best.at;
+}
+
 /* ── Dimensions ────────────────────────────────────────────────────── */
 
 export interface DimChain {
@@ -228,7 +249,7 @@ const uniqSorted = (vals: number[], tol = 0.04) => {
  * Exterior dimension strings on four sides: one chain through openings and wall junctions,
  * and one overall dimension outside it — the conventional pair on a general arrangement plan.
  */
-export function dimensionChains(level: FloorLevel, geo: PlanGeometry): DimChain[] {
+export function dimensionChains(level: FloorLevel, geo: PlanGeometry, plot?: { x: number; y: number; w: number; d: number } | null): DimChain[] {
   const { minX, minY, maxX, maxY } = geo.bounds;
   const tol = 0.75;
   const gap1 = 1.1;
@@ -242,7 +263,16 @@ export function dimensionChains(level: FloorLevel, geo: PlanGeometry): DimChain[
     { side: 'right', horizontal: false, edge: maxX, out: 1 },
   ];
 
+  // Dimension lines keep off the boundary wall: inside the setback where there is room, else beyond it.
+  const offsets = (side: DimChain['side']): [number, number] => {
+    if (!plot) return [gap1, gap2];
+    const back = side === 'top' ? minY - plot.y : side === 'bottom' ? plot.y + plot.d - maxY : side === 'left' ? minX - plot.x : plot.x + plot.w - maxX;
+    if (back <= 0 || back >= gap2 + 0.6) return [gap1, gap2];
+    if (back >= 1.55) return [0.55, 1.1];
+    return [back + 0.55, back + 1.1];
+  };
   for (const s of sides) {
+    const [g1, g2] = offsets(s.side);
     const stops: number[] = [s.horizontal ? minX : minY, s.horizontal ? maxX : maxY];
     for (const f of geo.frames.values()) {
       const w = f.wall;
@@ -256,14 +286,14 @@ export function dimensionChains(level: FloorLevel, geo: PlanGeometry): DimChain[
         }
       } else if (!isAlong) {
         // A wall running into this facade: dimension to its centerline.
-        for (const p of [w.start, w.end]) if (Math.abs(coord(p) - s.edge) < tol) stops.push(axis(p));
+        for (const p of [w.start, w.end]) if (Math.abs(coord(p) - s.edge) < tol && axis(p) - (s.horizontal ? minX : minY) > 0.2 && (s.horizontal ? maxX : maxY) - axis(p) > 0.2) stops.push(axis(p));
       }
     }
     chains.push({
       side: s.side,
       stops: uniqSorted(stops),
-      at: s.edge + s.out * gap1,
-      overallAt: s.edge + s.out * gap2,
+      at: s.edge + s.out * g1,
+      overallAt: s.edge + s.out * g2,
     });
   }
   return chains;

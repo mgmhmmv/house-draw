@@ -7,7 +7,8 @@ import type { BuildingProject } from '../../../model/types';
 import { computePlumbingRiser } from '../../../engine/mepEngine';
 import { buildFrame } from '../../drawing/model3d/faces';
 import { sewerLayout } from '../../drawing/plan/sheetPlans';
-import { DRAWING_AREA, keySize, type LegendEntry } from '../../../export/sheet';
+import { areaAt, enlarge } from './fill';
+import { type LegendEntry } from '../../../export/sheet';
 import { chamber, CIRC, COLD, cowl, dataBox, floatValve, HOT, INK, INK2, INK3, L, PL, pump, RAIN, RECT, SOIL, T, table, tank, valve } from './svg';
 import type { DrawnPage } from './electrical';
 
@@ -45,13 +46,17 @@ const LEGEND: LegendEntry[] = [
 export function plumbingPages(model: BuildingProject): DrawnPage[] {
   const rep = computePlumbingRiser(model);
   const frame = buildFrame(model);
-  const A = DRAWING_AREA;
+  // Laid out for a sheet a tenth smaller and enlarged to fill it; the diagram takes the height the
+  // schedules leave.
+  const K = 1.1;
+  const A = areaAt(K);
   const p: string[] = [];
   const levels = model.levels;
   const top = levels[levels.length - 1];
-  const groundY = 126;
+  const tablesH = Math.max(50, (sewerLayout(model, model.levels[0]).chambers.length + 4) * 4.2 + 8);
+  const groundY = A.y + A.h - tablesH - 30;
   const topZ = Math.max(frame.ridgeZ, top.elevation + 3) + 1.6;
-  const s = Math.min(9, (groundY - 40) / topZ);
+  const s = Math.min(18, (groundY - 40) / topZ);
   const yOf = (z: number) => groundY - z * s;
   const yEave = yOf(frame.eaveZ);
   const yRidge = yOf(frame.ridgeZ);
@@ -68,9 +73,9 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
 
   // Panels and shared level lines.
   const panels = [
-    { x0: A.x + 2, x1: 142, title: 'Water supply' },
-    { x0: 148, x1: 252, title: 'Soil, waste and vent' },
-    { x0: 258, x1: A.x + A.w - 2, title: 'Rainwater' },
+    { x0: A.x + 2, x1: 118, title: 'Water supply' },
+    { x0: 122, x1: 224, title: 'Soil, waste and vent' },
+    { x0: 230, x1: A.x + A.w - 2, title: 'Rainwater' },
   ];
   for (const pn of panels) {
     p.push(T(pn.x0, 31, pn.title.toUpperCase(), 2.2, { w: 700, ls: 0.2 }));
@@ -96,7 +101,7 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
      ground tank and a pressure pump set. No overhead tanks (Maldives practice). ── */
   const pumped = rep.supplyMode === 'ground_tank_pump';
   const mainY = groundY + 8;
-  const dx = 80;
+  const dx = 78;
   const branchY = (z: number) => yOf(z + 0.8);
   const highest = branchY(top.elevation);
   p.push(T(A.x + 2, mainY - 3, 'UTILITY MAIN (MWSC / FENAKA)', 1.3, { w: 700, c: INK2 }));
@@ -132,8 +137,8 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
   p.push(T(dx - 1.2, highest + 1.6, 'RISER Ø25', 1.1, { c: INK2, a: 'end' }));
   for (const pl of perLevel) {
     const by = branchY(pl.lvl.elevation);
-    const fx0 = 92;
-    const fx1 = 140;
+    const fx0 = 89;
+    const fx1 = 120;
     const tags = pl.tags.filter((t) => t !== 'FT');
     if (!tags.length) continue;
     const step = Math.min(12, (fx1 - fx0) / Math.max(1, tags.length));
@@ -163,7 +168,7 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
   }
 
   /* ── Soil, waste and vent ── */
-  const sx = 160;
+  const sx = 136;
   const stackBase = groundY + 6;
   const topBranch = yOf(top.elevation) + 1.6;
   const ventTop = yRidge - 7;
@@ -176,7 +181,7 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
     if (!pl.tags.length) continue;
     const by = yOf(pl.lvl.elevation) + 1.6;
     const fx0 = sx + 6;
-    const fx1 = 250;
+    const fx1 = 224;
     const step = Math.min(14, (fx1 - fx0) / Math.max(1, pl.tags.length));
     const xs = pl.tags.map((_, i) => fx0 + step * (i + 0.5));
     p.push(PL([[xs[xs.length - 1], by - 0.6], [sx, by]], SOIL, 0.55));
@@ -195,7 +200,7 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
   const chambers = ground.lay.chambers.slice(0, 5);
   const cy = stackBase;
   const c0 = sx + 10;
-  const septicX = 212;
+  const septicX = 187;
   const cStep = Math.min(14, (septicX - c0 - 4) / Math.max(1, chambers.length));
   const cxs = chambers.map((_, i) => c0 + cStep * i);
   p.push(L(sx, stackBase, septicX, stackBase, SOIL, 0.65));
@@ -211,12 +216,12 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
   if (ground.lay.chambers.length > 5) p.push(T(cxs[cxs.length - 1] + 4, cy - 3, `+${ground.lay.chambers.length - 5} more`, 1.1, { c: INK2 }));
   p.push(RECT(septicX, cy - 4, 20, 9, { fill: '#F4F1EA', sw: 0.4 }) + L(septicX + 13, cy - 4, septicX + 13, cy + 5, INK, 0.25));
   p.push(T(septicX + 10, cy + 8, 'SEPTIC TANK', 1.25, { w: 700, a: 'middle' }));
-  p.push(L(septicX + 20, cy, 238, cy, SOIL, 0.55));
-  p.push(CIRC(242, cy + 1, 4, { fill: '#F4F1EA', sw: 0.4 }) + CIRC(242, cy + 1, 2.7, { fill: 'none', stroke: INK3, sw: 0.15, dash: '0.8 0.5' }));
-  p.push(T(242, cy + 8, 'SOAKAWAY', 1.25, { w: 700, a: 'middle' }));
+  p.push(L(septicX + 20, cy, 213, cy, SOIL, 0.55));
+  p.push(CIRC(217, cy + 1, 4, { fill: '#F4F1EA', sw: 0.4 }) + CIRC(217, cy + 1, 2.7, { fill: 'none', stroke: INK3, sw: 0.15, dash: '0.8 0.5' }));
+  p.push(T(217, cy + 8, 'SOAKAWAY', 1.25, { w: 700, a: 'middle' }));
 
   /* ── Rainwater ── */
-  const rx0 = 262;
+  const rx0 = 234;
   if (frame.drainage) {
     const n = frame.drainage.downpipes.length;
     const shown = Math.min(3, n);
@@ -250,8 +255,8 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
       p.push(L(rx0 + 22, groundY - 2, rx0 + 30, groundY - 2, RAIN, 0.45) + L(rx0 + 30, groundY - 2, rx0 + 30, groundY + 3, RAIN, 0.45));
       p.push(chamber(rx0 + 30, groundY + 5.4, 2.4) + T(rx0 + 30, groundY + 10.6, 'SILT TRAP', 1.2, { w: 700, a: 'middle' }));
       p.push(L(rx0 + 32.4, groundY + 5.4, rx0 + 52, groundY + 5.4, RAIN, 0.45) + T(rx0 + 52, groundY + 4.4, 'TO STORM DRAIN', 1.1, { w: 700, c: INK2, a: 'end' }));
-    } else if (col && col.mode === 'garden_redirect') {
-      p.push(L(rx0 + 22, groundY - 2, rx0 + 40, groundY - 2, RAIN, 0.45) + T(rx0 + 41, groundY - 1.5, 'TO GARDEN / SPLASH PAD', 1.1, { w: 700, c: INK2 }));
+    } else if (rep.waterCollectionMode === 'garden_redirect') {
+      p.push(L(rx0 + 22, groundY - 2, rx0 + 40, groundY - 2, RAIN, 0.45) + T(rx0 + 41, groundY - 1.5, 'DIRECT TO GARDEN, SPLASH BLOCKS', 1.1, { w: 700, c: INK2 }));
     } else {
       p.push(L(rx0 + 22, groundY - 2, rx0 + 30, groundY - 2, RAIN, 0.45) + L(rx0 + 30, groundY - 2, rx0 + 30, groundY + 3, RAIN, 0.45));
       p.push(CIRC(rx0 + 30, groundY + 7, 4, { fill: '#F4F1EA', sw: 0.4 }));
@@ -270,7 +275,7 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
   const tags = ORDER.filter((t) => counts.has(t));
   type FR = { tag: string; name: string; qty: number; cold: string; hot: string; waste: string; dfu: number };
   const frows: FR[] = tags.map((t) => ({ tag: t, name: FIX[t].name, qty: counts.get(t)!, cold: FIX[t].cold, hot: FIX[t].hot, waste: FIX[t].waste, dfu: FIX[t].dfu * counts.get(t)! }));
-  const tTop = 156;
+  const tTop = A.y + A.h - tablesH;
   const fixT = table(
     A.x,
     tTop,
@@ -285,7 +290,7 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
       { label: 'DFU', w: 9, get: (f: FR) => String(f.dfu), align: 'end' },
     ],
     frows,
-    { total: { tag: '', name: 'Total', qty: frows.reduce((s, f) => s + f.qty, 0), cold: '', hot: '', waste: '', dfu: frows.reduce((s, f) => s + f.dfu, 0) } }
+    { rowH: 5, size: 1.75, total: { tag: '', name: 'Total', qty: frows.reduce((s, f) => s + f.qty, 0), cold: '', hot: '', waste: '', dfu: frows.reduce((s, f) => s + f.dfu, 0) } }
   );
   p.push(fixT.svg);
 
@@ -305,11 +310,12 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
       { label: 'IL m', w: 10, get: (c: CR) => c.il, align: 'end' },
       { label: 'Note', w: 32, get: (c: CR) => c.note },
     ],
-    crows
+    crows,
+    { rowH: Math.min(5, 44 / (crows.length + 1)), size: 1.75 }
   );
   p.push(chT.svg);
 
-  const db = dataBox(A.x + 166, tTop, 70, 'Design data', [
+  const db = dataBox(A.x + 166, tTop, A.w - 166, 'Design data', [
     ['Occupancy', `${rep.occupancyCount} persons`],
     ['Daily demand', `${rep.dailyWaterDemandLiters.toLocaleString('en-US')} L (150 L/p/d)`],
     ['Water supply', pumped ? 'Ground tank + pressure pump' : 'Pressurised city water'],
@@ -329,12 +335,10 @@ export function plumbingPages(model: BuildingProject): DrawnPage[] {
     ['Peak runoff', `${rep.stormwaterRunoffLps} L/s`],
     ['Gutter', rep.gutterEnabled ? rep.gutterSpec : 'None'],
     ['Storage', rep.rainwaterTankSpec],
-  ], 1.4);
+  ], 1.7);
   p.push(db.svg);
 
   // Mains-pressure houses have no tank, float valve or pump to explain.
   const legend = pumped ? LEGEND : LEGEND.filter((e) => e.sym !== 'float' && e.sym !== 'pump' && e.sym !== 'vessel');
-  const ks = keySize(legend)!;
-  const key = { x: A.x + A.w - ks.w, y: A.y + A.h - ks.h, w: ks.w, h: ks.h };
-  return [{ title: 'Plumbing & drainage schematic', body: p.join(''), legend, key }];
+  return [{ title: 'Plumbing & drainage schematic', body: enlarge(p.join(''), K), legend }];
 }

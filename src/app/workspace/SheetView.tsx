@@ -9,6 +9,8 @@ import { ElectricalSheet } from '../sheets/ElectricalSheet';
 import { HvacSheet } from '../sheets/HvacSheet';
 import { PlumbingSheet } from '../sheets/PlumbingSheet';
 import { BoqSheet } from '../sheets/BoqSheet';
+import { StructuralSheet } from '../sheets/StructuralSheet';
+import { StandardsSheet } from '../sheets/StandardsSheet';
 import { BillingSheet } from '../sheets/BillingSheet';
 import type { SheetId } from './sheets';
 import type { ProjectStatus } from '../lib/api';
@@ -35,6 +37,8 @@ interface Props {
   onPlaced?: (id: string, kind: SelectableElementKind) => void;
   select3d?: ModelViewSelect;
   paperInfo?: SheetInfo | null;
+  /** Show an element on its plan (from the standards checks). */
+  onShow?: (id: string, kind: SelectableElementKind, level: number) => void;
 }
 
 /**
@@ -56,6 +60,12 @@ export function SheetView(p: Props) {
       break;
     case 'P-101':
       view = <PlumbingSheet model={p.model} paperInfo={p.paperInfo} />;
+      break;
+    case 'S-201':
+      view = <StructuralSheet model={p.model} paperInfo={p.paperInfo} />;
+      break;
+    case 'G-101':
+      view = <StandardsSheet model={p.model} onCommit={p.onCommit} onShow={p.onShow} />;
       break;
     case 'H-101':
       view = <HvacSheet model={p.model} />;

@@ -7,6 +7,7 @@ import { describeChange } from './describeChange';
 import { applyEdits, libraryForAI, type EditOp } from './editOps';
 import { cleanSpec } from '../drawing/assets/catalog';
 import { saveCustomAsset } from '../lib/customAssets';
+import { checkProject, finishProject, handNewDoors, summariseChecks } from '../../engine/compliance';
 import type { CommitOptions } from './useProjectDoc';
 import { cx, Spinner } from '../ui';
 
@@ -64,6 +65,35 @@ interface Props {
   /** Open the History tab (after a change is applied). */
   onOpenHistory?: () => void;
   onSyncEngineering: () => void;
+}
+
+/** What an AI change does to the standards checks: shown with the proposal, worst first. */
+function standardsNote(base: BuildingProject, next: BuildingProject): string {
+  try {
+    const a = checkProject(base);
+    const b = checkProject(next);
+    const key = (c: (typeof b)[number]) => `${c.group}|${c.item}|${c.requirement}`;
+    const was = new Set(a.filter((c) => c.status === 'fail').map(key));
+    const worse = b.filter((c) => c.status === 'fail' && !was.has(key(c)));
+    const s = summariseChecks(b);
+    const head = `**Standards check:** ${s.fail} not met, ${s.review} to review, ${s.pass} met.`;
+    return worse.length ? `${head}\n${worse.slice(0, 5).map((c) => `- New: ${c.item}: ${c.actual} (${c.ref})`).join('\n')}` : `${head} Nothing new fails.`;
+  } catch {
+    return '';
+  }
+}
+
+/** "Added Window ×3, Moved D1": the edits that were applied, counted. */
+export function changeSummary(applied: string[]): string {
+  const n = new Map<string, number>();
+  for (const a of applied) n.set(a, (n.get(a) ?? 0) + 1);
+  return [...n].map(([a, k]) => (k > 1 ? `${a} ×${k}` : a)).join(', ');
+}
+/** The request splits a floor into rooms, but no edit does it. */
+export function roomsMissing(base: BuildingProject, edits: EditOp[], text: string): boolean {
+  if (edits.some((e) => e.op === 'set_rooms' || e.op === 'add_wall')) return false;
+  const asks = /\b(split|divide|partition|lay ?out|fill)\b[^.]*\b(interior|inside|floor|house|rooms?|bedrooms?|living|kitchen|bath\w*)\b/i.test(text);
+  return asks && base.levels.some((l) => l.walls.length >= 4 && l.rooms.length === 0);
 }
 
 const storeKey = (id: string) => `as_ai_${id}`;
@@ -125,13 +155,21 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(
           { role: 'user' as const, text: e.prompt },
           { role: 'assistant' as const, text: e.answer ?? e.summary ?? '' },
         ]);
-      const routed = await fetch('/api/ai/assist', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ prompt, brief: projectBrief(modelRef.current), library: libraryForAI(), selection: about ?? undefined, history }),
-      })
-        .then((r) => r.json() as Promise<{ ok: boolean; kind?: 'answer' | 'change'; text?: string; instruction?: string; summary?: string; reasoning?: string; edits?: EditOp[] }>)
-        .catch(() => ({ ok: false }) as { ok: false; kind?: undefined; text?: undefined; instruction?: undefined; summary?: undefined; reasoning?: undefined; edits?: undefined });
+      type Routed = { ok: boolean; kind?: 'answer' | 'change'; text?: string; instruction?: string; summary?: string; reasoning?: string; notDone?: string; edits?: EditOp[] };
+      const ask = (p: string): Promise<Routed> =>
+        fetch('/api/ai/assist', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: p, brief: projectBrief(modelRef.current), library: libraryForAI(), selection: about ?? undefined, history }),
+        })
+          .then((r) => r.json() as Promise<Routed>)
+          .catch(() => ({ ok: false }));
+      let routed = await ask(prompt);
+      // Rooms promised but not among the edits: ask once more for the whole set.
+      if (routed.ok && routed.kind === 'change' && routed.edits?.length && roomsMissing(modelRef.current, routed.edits, `${prompt}. ${routed.summary ?? ''}`)) {
+        const again = await ask(`${prompt}\n\n(The edits must include set_rooms with every room of the floor, together with all the other edits for this request.)`);
+        if (again.ok && again.kind === 'change' && again.edits?.length) routed = again;
+      }
 
       if (routed.ok && routed.kind === 'answer') {
         setEntries((es) => es.map((e) => (e.id === id ? { id, prompt, answer: routed.text, engine: 'claude' } : e)));
@@ -142,12 +180,18 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(
       // Precise edits by element id / library item: applied exactly as proposed.
       if (routed.ok && routed.kind === 'change' && routed.edits?.length) {
         const r = applyEdits(base, routed.edits);
+        // Doors it added are handed by rule, not by the AI.
+        r.next = handNewDoors(base, r.next);
         const diff = describeChange(base, r.next, 50);
         if (r.applied.length && diff !== 'Edited') {
           proposals.current.set(id, { base, next: r.next });
-          const failed = r.failed.length ? `\n\n**Couldn't do:** ${r.failed.join('; ')}` : '';
+          // What the app did, not what the AI meant to do.
+          const left = [...r.failed, ...(routed.notDone?.trim() ? [routed.notDone.trim()] : []), ...(roomsMissing(base, routed.edits, `${prompt}. ${routed.summary ?? ''}`) ? ['the rooms: no inside walls were added'] : [])];
+          const complete = !left.length;
+          const summary = complete && routed.summary ? routed.summary : changeSummary(r.applied);
+          const notDone = complete ? '' : `**Not done:** ${left.join('; ')}`;
           setEntries((es) =>
-            es.map((e) => (e.id === id ? { id, prompt, summary: routed.summary || r.applied.join('. '), reasoning: (routed.reasoning ?? '') + failed, changes: r.applied, engine: 'claude', proposal: 'pending', diff } : e))
+            es.map((e) => (e.id === id ? { id, prompt, summary, reasoning: [notDone, routed.reasoning ?? '', standardsNote(base, r.next)].filter(Boolean).join('\n\n'), changes: r.applied, engine: 'claude', proposal: 'pending', diff } : e))
           );
           setAbout(null);
           return;
@@ -160,6 +204,10 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(
       // Whole-design changes: the design engine.
       const instruction = routed.ok && routed.kind === 'change' && routed.instruction ? routed.instruction : prompt;
       const res = await runPromptArchitect(base, instruction, { provider: 'claude' }, prompt);
+      // A rebuilt house gets its structure, doors and drainage from the standards engine.
+      const oldWalls = new Set(base.levels.flatMap((l) => l.walls.map((w) => w.id)));
+      const rebuilt = !res.project.levels.some((l) => l.walls.some((w) => oldWalls.has(w.id)));
+      res.project = rebuilt ? finishProject({ ...res.project, meta: { ...res.project.meta, location: base.meta.location }, siteConditions: base.siteConditions }) : handNewDoors(base, res.project);
       const diff = describeChange(base, res.project, 50);
       // 'Edited' means nothing the drawings show changed: the engine couldn't do it.
       if (diff === 'Edited') {
@@ -167,7 +215,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(
         return;
       }
       proposals.current.set(id, { base, next: res.project });
-      const reasoning = [routed.ok ? routed.reasoning : '', res.reasoning].filter((x) => x && x.trim()).join('\n\n');
+      const reasoning = [routed.ok ? routed.reasoning : '', res.reasoning, standardsNote(base, res.project)].filter((x) => x && x.trim()).join('\n\n');
       setEntries((es) =>
         es.map((e) =>
           e.id === id

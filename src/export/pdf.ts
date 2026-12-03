@@ -22,6 +22,8 @@ const CHARS: [RegExp, string][] = [
   [/→/g, '->'],
   [/≥/g, '>='],
   [/≤/g, '<='],
+  [/•/g, '·'],
+  [/Ω/g, 'ohm'],
 ];
 const latin = (s: string) => CHARS.reduce((a, [re, to]) => a.replace(re, to), s).replace(/[^\x00-\xFF]/g, '');
 

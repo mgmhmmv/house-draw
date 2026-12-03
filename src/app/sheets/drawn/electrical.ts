@@ -9,15 +9,20 @@ import { moduleOf } from '../../../model/pvModule';
 import { getSolarConfig, scopeLevels, type BuildingProject, type FloorLevel, type MEPNode, type Room } from '../../../model/types';
 import { computeElectricalSLD, type ElectricalSLDReport } from '../../../engine/mepEngine';
 import { computeLoadCalculation } from '../../../engine/loadCalc';
-import { DRAWING_AREA, keySize, type LegendEntry } from '../../../export/sheet';
+import { areaAt, enlarge, largest, steps } from './fill';
+import { DRAWING_AREA, type LegendEntry } from '../../../export/sheet';
 import { battery, breaker, CIRC, COOL, dataBox, earth, equipPt, fanPt, fuse, heaterPt, HOT, INK, INK2, INK3, inverter, L, LIGHT, lightPt, meter, POWER, pvArray, RECT, socketPt, spd, switchPt, T, table, ticks, TW } from './svg';
 
 export interface DrawnPage {
   title: string;
   body: string;
   legend: LegendEntry[];
-  /** Where the legend sits (mm), or null for none. */
-  key: { x: number; y: number; w: number; h: number } | null;
+  /** Several details, each with its own scale written under it. */
+  asShown?: boolean;
+  /** Drawn at this true scale (1:n); diagrams have none. */
+  scale?: number;
+  /** Plans carry a north point. */
+  north?: boolean;
 }
 
 const V = 230;
@@ -100,11 +105,43 @@ function iecMain(spec: string) {
   return { mccb: `MCCB ${amps} A ${poles}P ${ka} kA`, rccb: `RCCB ${poles}P ${amps} A ${ma} mA Type ${type}` };
 }
 
+/** A floor's final circuits: lights up to ten points, sockets up to six, and dedicated ways. */
+function floorCircuits(groups: { room?: Room; nodes: MEPNode[] }[], li: number): FinalCircuit[] {
+  const out: FinalCircuit[] = [];
+  const pre = `${li + 1}`;
+  const cut = <X,>(list: X[], n: number) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
+  const all = groups.flatMap((g) => g.nodes.map((n) => ({ n, room: g.room })));
+  const lights = all.filter(({ n }) => n.kind === 'light_ceiling' || n.kind === 'ceiling_fan' || (n.kind === 'ac_split' && n.label === 'EF'));
+  cut(lights, 10).forEach((part, i) => {
+    const points: Pt[] = part.map(({ n }) => ({ kind: n.kind === 'ceiling_fan' ? ('fan' as const) : n.kind === 'ac_split' ? ('exhaust' as const) : ('light' as const), label: `${n.wattage ?? 18} W`, watts: n.wattage ?? 18 }));
+    out.push({ id: `${pre}L${i + 1}`, kind: 'L', desc: 'Lighting, fans and detectors', points, watts: points.reduce((t, q) => t + q.watts, 0), device: 'MCB B10 1P+N 6 kA', deviceKind: 'mcb', cable: '3G1.5 mm² Cu PVC' });
+  });
+  cut(all.filter(({ n }) => n.kind === 'outlet_duplex'), 6).forEach((part, i) => {
+    const points: Pt[] = part.map(({ n }) => ({ kind: 'socket' as const, label: `${n.wattage ?? 350} W`, watts: n.wattage ?? 350 }));
+    out.push({ id: `${pre}P${i + 1}`, kind: 'P', desc: 'Socket outlets 13A twin', points, watts: points.reduce((t, q) => t + q.watts, 0), device: 'RCBO B20 30 mA Type A', deviceKind: 'rcd', cable: '3G2.5 mm² Cu PVC' });
+  });
+  if (groups.some((g) => g.room?.category === 'kitchen')) {
+    out.push({ id: `${pre}K1`, kind: 'K', desc: 'Cooker / oven outlet', points: [{ kind: 'appliance', label: 'Cooker 3.0 kW', watts: 3000 }], watts: 3000, device: 'RCBO B32 30 mA Type A', deviceKind: 'rcd', cable: '3G6 mm² Cu PVC' });
+    out.push({ id: `${pre}K2`, kind: 'K', desc: 'Fridge / microwave / dishwasher', points: [{ kind: 'appliance', label: 'Fridge 0.3 kW', watts: 300 }, { kind: 'appliance', label: 'Microwave 1.2 kW', watts: 1200 }, { kind: 'appliance', label: 'Dishwasher 1.8 kW', watts: 1800 }], watts: 3300, device: 'RCBO B20 30 mA Type A', deviceKind: 'rcd', cable: '3G4 mm² Cu PVC' });
+  }
+  all.filter(({ n }) => n.kind === 'ac_split' && n.label !== 'EF').forEach(({ n, room }, i) => {
+    const w = n.wattage ?? 1500;
+    const big = ib(w) > 12;
+    out.push({ id: `${pre}AC${i + 1}`, kind: 'AC', desc: `${room?.name ?? ''} air-conditioner ${(w / 1000).toFixed(1)} kW`.trim(), points: [{ kind: 'ac', label: `${(w / 1000).toFixed(1)} kW`, watts: w }, { kind: 'cu', label: 'outdoor', watts: 0 }], watts: w, device: big ? 'RCBO C20 30 mA Type A' : 'RCBO C16 30 mA Type A', deviceKind: 'rcd', cable: big ? '3G4 mm² Cu PVC' : '3G2.5 mm² Cu PVC' });
+  });
+  all.filter(({ n }) => n.kind === 'water_heater').forEach(({ n, room }, i) => {
+    const w = n.wattage ?? 2000;
+    out.push({ id: `${pre}WH${i + 1}`, kind: 'WH', desc: `${room?.name ?? ''} water heater ${(w / 1000).toFixed(1)} kW, DP switch`.trim(), points: [{ kind: 'wh', label: `${(w / 1000).toFixed(1)} kW`, watts: w }], watts: w, device: 'RCBO B20 30 mA Type A', deviceKind: 'rcd', cable: '3G4 mm² Cu PVC' });
+  });
+  return out;
+}
+
 /** Rooms, their boards and final circuits, from the fixtures in the model. */
 export function electricalTree(model: BuildingProject, r: ElectricalSLDReport): Board[] {
   const boards: Board[] = [];
   const rows = new Map(r.circuits.map((c) => [c.circuitId, c]));
   const phases = ['L1', 'L2', 'L3'];
+  const threePhase = computeLoadCalculation(model).isThreePhase;
   scopeLevels(model).forEach((lvl, li) => {
     const groups = new Map<string, { room?: Room; nodes: MEPNode[]; sdb?: MEPNode }>();
     for (const n of lvl.mepNodes) {
@@ -117,7 +154,33 @@ export function electricalTree(model: BuildingProject, r: ElectricalSLDReport): 
       groups.set(key, g);
     }
     let gi = 0;
-    for (const g of groups.values()) {
+    // Wired from the floor's own board: one board with the floor's final circuits.
+    if (![...groups.values()].some((g) => g.sdb)) {
+      const circuits = floorCircuits([...groups.values()], li);
+      if (circuits.length) {
+        const watts = circuits.reduce((t, c) => t + c.watts, 0);
+        const tp = threePhase;
+        const amps = tp ? (watts * 0.65) / (Math.sqrt(3) * 400 * 0.88) : (watts * 0.6) / (230 * 0.88);
+        const rating = [32, 40, 50, 63, 80].find((a) => a >= amps) ?? 100;
+        const size = rating <= 32 ? 6 : rating <= 50 ? 10 : 16;
+        const run = li ? 6 + li * 4 : 0;
+        const vd = tp ? (Math.sqrt(3) * run * amps * 0.01851) / size / 400 : (2 * run * amps * 0.01851) / size / 230;
+        boards.push({
+          id: li ? `DB-${li + 1}` : 'MDB',
+          room: li ? lvl.name.replace(/\s*\(.*\)/, '') : 'Ground floor circuits',
+          level: lvl.name.replace(/\s*\(.*\)/, ''),
+          phase: tp ? '3-Ph' : 'L1',
+          sub: li > 0,
+          feedDevice: li ? (tp ? `MCCB ${rating}A 4P 10 kA` : `MCB C${rating} 2P 10 kA`) : '',
+          feedCable: li ? `${tp ? 5 : 3}G${size} mm² Cu XLPE` : '',
+          runM: run,
+          vdPct: run ? Number((vd * 100).toFixed(2)) : 0,
+          circuits,
+          watts,
+        });
+        gi++;
+      }
+    } else for (const g of groups.values()) {
       if (!g.nodes.length) continue;
       const code = g.sdb?.label ?? `DB-${li + 1}${String(gi + 1).padStart(2, '0')}`;
       const cc = code.replace(/^DB-?/, '');
@@ -410,8 +473,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   const pv = r.solarPV;
   const boards = electricalTree(model, r);
   const A = DRAWING_AREA;
-  const right = A.x + A.w;
-  const p: string[] = [];
+  const fmtW = (w: number) => w.toLocaleString('en-US');
 
   // Unified electrical figures so E-101-1 (SLD), E-101-2 (Schedules) and E-101-3 (Load Calc) match 100%.
   const boardWatts = boards.reduce((s, b) => s + b.watts, 0);
@@ -431,6 +493,12 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   const invAcTag = lc.isThreePhase ? '3/N/PE' : 'L/N/PE';
   const estDailyYield = lc.solar.estDailyKWh;
 
+  const main = iecMain(lc.mainBreakerSpec);
+  // Sheet 1: the single line, laid out as large as its circuits and tables allow.
+  const sld = (k: number) => {
+  const A = areaAt(k);
+  const right = A.x + A.w;
+  const p: string[] = [];
   // Main distribution board enclosure.
   const mdbTop = 64;
   const busY = 84;
@@ -440,7 +508,6 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   p.push(T(right - 4, mdbTop + 3, 'MAIN DISTRIBUTION BOARD (MDB)', 1.8, { w: 700, c: INK2, ls: 0.15, a: 'end' }));
 
   // Supply chain (IEC 60617 symbols, IEC 60364 designations).
-  const main = iecMain(lc.mainBreakerSpec);
   const sx = 24;
   p.push(CIRC(sx, 31, 2.8) + `<path d="M${sx - 1.6} 31 q0.8 -1.4 1.6 0 t1.6 0" fill="none" stroke="${INK}" stroke-width="0.3"/>`);
   p.push(T(sx + 4.5, 30.2, 'UTILITY SUPPLY', 1.8, { w: 700 }));
@@ -504,6 +571,11 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   const subBus = 124;
   const ptTop = 157;
   const maxPts = 9;
+  const deepest = Math.max(1, ...boards.flatMap((b) => b.circuits.map((c) => Math.min(maxPts, c.points.length))));
+  const closest = Math.min(...boards.map((b) => (colW - 2) / Math.max(1, b.circuits.length)));
+  // Load points spread down to the table at the foot of the sheet.
+  const foot = 4.2 + 4.2 * (boards.length + 2) + 2;
+  const ptStep = Math.min(6.5, Math.max(4.2, (A.y + A.h - foot - 8 - ptTop) / deepest));
   boards.forEach((b, i) => {
     const cx = colX0 + colW * (i + 0.5);
     const bw = Math.min(colW - 2, 22);
@@ -533,24 +605,23 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
       p.push(T(x - 0.6, 132.2, `${c.id}  ${c.device}`, 0.95, { c: INK, a: 'end', rot: -90 }));
       p.push(T(x + 1.5, 132.2, c.cable, 0.9, { c: INK2, a: 'end', rot: -90 }));
       const shown = c.points.length > maxPts ? c.points.slice(0, maxPts - 1) : c.points;
-      shown.forEach((pt, k) => {
-        const y = ptTop + k * 4.2;
-        if (k) p.push(L(x, y - 4.2 + 1.2, x, y - 1.2, INK3, 0.15));
+      shown.forEach((pt, j2) => {
+        const y = ptTop + j2 * ptStep;
+        if (j2) p.push(L(x, y - ptStep + 1.2, x, y - 1.2, INK3, 0.15));
         p.push(point(pt, x, y));
       });
-      if (c.points.length > maxPts) p.push(T(x, ptTop + (maxPts - 1) * 4.2 + 0.5, `+${c.points.length - maxPts + 1}`, 1.2, { w: 700, a: 'middle', c: INK2 }));
-      p.push(T(x, ptTop + Math.min(maxPts, c.points.length) * 4.2 + 0.4, `${(c.watts / 1000).toFixed(c.watts < 1000 ? 2 : 1)}kW`, 0.95, { c: INK2, a: 'middle' }));
+      if (c.points.length > maxPts) p.push(T(x, ptTop + (maxPts - 1) * ptStep + 0.5, `+${c.points.length - maxPts + 1}`, 1.2, { w: 700, a: 'middle', c: INK2 }));
+      p.push(T(x, ptTop + Math.min(maxPts, c.points.length) * ptStep + 0.4, `${(c.watts / 1000).toFixed(c.watts < 1000 ? 2 : 1)}kW`, 0.95, { c: INK2, a: 'middle' }));
     });
   });
   p.push(T(colX0, ptTop - 3.2, '', 1));
 
   // Sub-main schedule under the diagram.
-  const tableTop = 202;
-  const fmtW = (w: number) => w.toLocaleString('en-US');
+  const tableTop = ptTop + deepest * ptStep + 5;
   const subRows = boards.map((b) => b);
-  const rowH = Math.min(4.2, (A.y + A.h - tableTop - 10) / (subRows.length + 2));
+  const rowH = Math.min(4.2, (A.y + A.h - tableTop - 5) / (subRows.length + 2));
   const t1 = table(
-    colX0,
+    Math.max(A.x, Math.min(colX0, right - 183)),
     tableTop,
     'Sub-main schedule (MDB outgoing ways)',
     [
@@ -570,12 +641,8 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   );
   p.push(t1.svg);
 
-  // Legend: bottom left under the supply side.
-  const legend = SLD_LEGEND;
-  const ks = keySize(legend)!;
-  const key = { x: A.x, y: A.y + A.h - ks.h, w: Math.min(ks.w, colX0 - A.x - 2), h: ks.h };
 
-  // Summary above the legend.
+  // Summary under the supply side.
   const sum = dataBox(A.x, 118, colX0 - A.x - 4, 'Supply summary', [
     ['Connected load', `${connKW.toFixed(1)} kW`],
     ['Max demand', `${demandKW.toFixed(1)} kW (${lc.totalApparentKVA.toFixed(1)} kVA)`],
@@ -583,33 +650,50 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     ['L1 / L2 / L3', `${phaseL1.toFixed(1)} / ${phaseL2.toFixed(1)} / ${phaseL3.toFixed(1)} kW`],
     ['Worst volt drop', `${worstVd.toFixed(2)}% (≤ 4%)`],
   ], 1.45);
-  if (118 + sum.h < key.y - 2) p.push(sum.svg);
+  p.push(sum.svg);
+  return { body: enlarge(p.join(''), k), fits: rowH >= 3.4 && closest >= 5.5 && A.w >= 184 };
+  };
+  const sheet1 = largest(steps(1.6), sld, (t) => t.fits);
+
+  const legend = SLD_LEGEND;
 
   // Sheet 2: schedules.
   const p2: string[] = [];
   const finals = boards.flatMap((b) => b.circuits.map((c) => ({ b, c })));
   const n2 = finals.length;
-  const half = n2 > 46 ? Math.ceil(n2 / 2) : n2;
-  const rh = Math.min(4.2, (A.h - 16) / (half + 2));
+  // Long schedules take the whole sheet in two halves; the data boxes then go on the next one.
+  const split = n2 > 46;
+  const half = split ? Math.ceil(n2 / 2) : n2;
+  const rh = Math.min(10, (A.h - 6) / (half + 1.2));
   const cols = [
     { label: 'Circuit', w: 18, get: (x: { b: Board; c: FinalCircuit }) => x.c.id, bold: true },
     { label: 'Board', w: 14, get: (x: { b: Board; c: FinalCircuit }) => x.b.id },
-    { label: 'Serves', w: n2 > 46 ? 30 : 58, get: (x: { b: Board; c: FinalCircuit }) => `${x.b.room}: ${x.c.desc}` },
-    { label: 'Points', w: n2 > 46 ? 22 : 40, get: (x: { b: Board; c: FinalCircuit }) => summarise(x.c.points) },
+    { label: 'Serves', w: split ? 30 : 58, get: (x: { b: Board; c: FinalCircuit }) => x.c.desc },
+    { label: 'Points', w: split ? 22 : 40, get: (x: { b: Board; c: FinalCircuit }) => summarise(x.c.points) },
     { label: 'Load W', w: 13, get: (x: { b: Board; c: FinalCircuit }) => fmtW(x.c.watts), align: 'end' as const },
     { label: 'Ib A', w: 10, get: (x: { b: Board; c: FinalCircuit }) => ib(x.c.watts).toFixed(1), align: 'end' as const },
-    { label: 'Device', w: n2 > 46 ? 22 : 28, get: (x: { b: Board; c: FinalCircuit }) => x.c.device },
-    { label: 'Cable', w: n2 > 46 ? 18 : 22, get: (x: { b: Board; c: FinalCircuit }) => x.c.cable },
+    { label: 'Device', w: split ? 22 : 28, get: (x: { b: Board; c: FinalCircuit }) => x.c.device },
+    { label: 'Cable', w: split ? 18 : 22, get: (x: { b: Board; c: FinalCircuit }) => x.c.cable },
     { label: 'Ph', w: 7, get: (x: { b: Board; c: FinalCircuit }) => x.b.phase, align: 'middle' as const },
   ];
   const tw = cols.reduce((s, c) => s + c.w, 0);
-  const tA = table(A.x, A.y, 'Final circuit schedule', cols, finals.slice(0, half), { rowH: rh });
+  const tA = table(A.x, A.y, 'Final circuit schedule', cols, finals.slice(0, half), { rowH: rh, size: Math.min(2.4, rh * 0.42), fit: true });
   p2.push(tA.svg);
-  if (n2 > half) p2.push(table(A.x + tw + 4, A.y, 'Final circuit schedule (cont.)', cols, finals.slice(half), { rowH: rh }).svg);
+  if (n2 > half) p2.push(table(A.x + tw + 4, A.y, 'Final circuit schedule (cont.)', cols, finals.slice(half), { rowH: rh, size: Math.min(2.4, rh * 0.42), fit: true }).svg);
 
-  const dx = A.x + A.w - 74;
+  // Supply, solar and notes: beside the schedule, lettered to fill the height (on their own sheet, side by side).
+  const bw = split ? (A.w - 12) / 3 : A.w - tw - 5;
+  const dataBoxes = (size: number) => {
+  const out: string[] = [];
+  let dx = split ? A.x : A.x + tw + 5;
   let dy = A.y;
-  const supply = dataBox(dx, dy, 74, 'Supply and protection', [
+  let deepestBox = 0;
+  const next = (h: number) => {
+    deepestBox = Math.max(deepestBox, dy + h);
+    if (split) dx += bw + 6;
+    else dy += h + 4;
+  };
+  const supply = dataBox(dx, dy, bw, 'Supply and protection', [
     ['Supply', lc.supplySystem],
     ['Incoming cable', lc.incomingCableSpec],
     ['Main switch', main.mccb],
@@ -625,11 +709,11 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     ['Phase L2', `${phaseL2.toFixed(2)} kW`],
     ['Phase L3', `${phaseL3.toFixed(2)} kW`],
     ['Worst volt drop', `${worstVd.toFixed(2)}% (limit 4%)`],
-  ]);
-  p2.push(supply.svg);
-  dy += supply.h + 4;
+  ], size);
+  out.push(supply.svg);
+  next(supply.h);
   if (pv.enabled) {
-    const sol = dataBox(dx, dy, 74, pv.batteryKWh > 0 ? 'Solar PV and battery' : 'Solar PV (on-grid)', [
+    const sol = dataBox(dx, dy, bw, pv.batteryKWh > 0 ? 'Solar PV and battery' : 'Solar PV (on-grid)', [
       ['Array', `${pv.panelCount} × ${pv.panelWattage} Wp = ${pv.arrayKwp.toFixed(2)} kWp`],
       ['Module', `${pv.module}, ${Math.round(moduleOf(getSolarConfig(model)).length * 1000)}×${Math.round(moduleOf(getSolarConfig(model)).width * 1000)} mm`],
       ['Strings', `${pv.stringsCount} × ${pv.panelsPerString} panels`],
@@ -641,9 +725,9 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
       ['Battery', pv.batteryKWh ? `${pv.batteryKWh} kWh LiFePO4` : 'None (On-Grid)'],
       ['AC protection', invAcSpec],
       ['Est. yield', `${estDailyYield.toFixed(1)} kWh/day`],
-    ]);
-    p2.push(sol.svg);
-    dy += sol.h + 4;
+    ], size);
+    out.push(sol.svg);
+    next(sol.h);
   }
   const notes = [
     'All final circuits RCD-protected at 30 mA except lighting; lighting MCBs downstream of the 100 mA main RCCB.',
@@ -652,8 +736,22 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     'Phases balanced across sub-boards; check on site and adjust before energising.',
     'Installation to IEC 60364 / MNBC and utility (STELCO / FENAKA) requirements; symbols to IEC 60617. Test and certify before handover.',
   ];
-  const nb = dataBox(dx, dy, 74, 'Notes', notes.map((n, i) => [`${i + 1}.`, n] as [string, string]), 1.45);
-  if (dy + nb.h < A.y + A.h - 40) p2.push(nb.svg);
+  // Notes as running text.
+  const noteSize = size * 0.92;
+  let ny = dy + 8;
+  const body = notes.map((n, i) => {
+    const t = TW(dx + 6, ny, n, noteSize, Math.floor((bw - 8) / (noteSize * 0.53)), { c: INK2 }, 8);
+    const svg = T(dx + 2, ny, `${i + 1}.`, noteSize, { w: 700 }) + t.svg;
+    ny += t.h + 1;
+    return svg;
+  });
+  const nh = ny - dy;
+  out.push(RECT(dx, dy, bw, nh, { sw: 0.3 }) + RECT(dx, dy, bw, 5, { fill: '#F1F2F4', sw: 0.3 }) + T(dx + 2, dy + 3.5, 'NOTES', 1.9, { w: 700, ls: 0.2 }) + body.join(''));
+  next(nh);
+  return { svg: out.join(''), bottom: deepestBox };
+  };
+  const boxes2 = largest(steps(2.9, 1.3, 0.05), dataBoxes, (t) => t.bottom <= A.y + A.h);
+  if (!split) p2.push(boxes2.svg);
 
   const abbr: LegendEntry[] = [
     { sym: 'text', tag: 'MCB', label: 'Circuit-breaker; B / C = tripping curve, then rated current (A)' },
@@ -665,10 +763,12 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { sym: 'text', tag: 'Ib', label: 'Design current, A' },
     { sym: 'text', tag: 'VD', label: 'Voltage drop, % of 230 V' },
   ];
-  const k2 = keySize(abbr)!;
 
   // Sheet 3: Standard Electrical Load Calculation Report (for all drawings, A3 print format).
+  // Rows and lettering grow until the sheet is full.
+  const loadSheet = (q: number) => {
   const p3: string[] = [];
+  let over = false;
   const mainW = A.w - 78; // 74 mm right sidebar + 4 mm gutter
   const sideX = A.x + A.w - 74;
 
@@ -745,7 +845,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { label: 'kWh/d', w: 21, get: (x: CatRow) => x.kwh, align: 'end' as const },
   ];
   let curY = A.y + cardH + 5;
-  const tCat = table(A.x, curY, '1. Electrical load summary by category (IEC 60364 / BS 7671)', catCols, catRows, { rowH: 4.8 });
+  const tCat = table(A.x, curY, '1. Electrical load summary by category (IEC 60364 / BS 7671)', catCols, catRows, { rowH: 4.8 * q, size: Math.min(2.3, 1.75 * q), fit: true });
   p3.push(tCat.svg);
   curY += tCat.h + 6;
 
@@ -788,7 +888,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
       kwh: lc.totalDailyKWh.toFixed(1),
     },
   ];
-  const lvlRowH = Math.min(4.6, Math.max(3.6, (A.y + A.h - curY - 38) / (lvlRows.length + 2)));
+  const lvlRowH = q > 1 ? 4.6 * q : Math.min(4.6, Math.max(3.6, (A.y + A.h - curY - 38) / (lvlRows.length + 2)));
   const lvlCols = [
     { label: 'Floor / Zone', w: 56, get: (x: LvlRow) => x.name, bold: true },
     { label: 'Area m²', w: 17, get: (x: LvlRow) => x.area, align: 'end' as const },
@@ -801,7 +901,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { label: 'Demand kW', w: 21, get: (x: LvlRow) => x.dem, align: 'end' as const, bold: true },
     { label: 'kWh/d', w: 21, get: (x: LvlRow) => x.kwh, align: 'end' as const },
   ];
-  const tLvl = table(A.x, curY, '2. Floor-by-floor load schedule & daily energy estimate', lvlCols, lvlRows, { rowH: lvlRowH });
+  const tLvl = table(A.x, curY, '2. Floor-by-floor load schedule & daily energy estimate', lvlCols, lvlRows, { rowH: lvlRowH, size: Math.min(2.3, lvlRowH * 0.4), fit: true });
   p3.push(tLvl.svg);
   curY += tLvl.h + 5;
 
@@ -845,7 +945,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     },
   ];
   const appAvail = A.y + A.h - curY - 30;
-  const appRowH = Math.min(4.4, Math.max(3.2, appAvail / (appRows.length + 2)));
+  const appRowH = q > 1 ? 4.4 * q : Math.min(4.4, Math.max(3.2, appAvail / (appRows.length + 2)));
   const appCols = [
     { label: 'Ref', w: 12, get: (x: AppRow) => x.ref, bold: true },
     { label: 'Equipment / Appliance', w: 74, get: (x: AppRow) => x.item, bold: true },
@@ -858,7 +958,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { label: 'Use/d', w: 17, get: (x: AppRow) => x.hrs, align: 'end' as const },
     { label: 'kWh/d', w: 25, get: (x: AppRow) => x.kwh, align: 'end' as const },
   ];
-  const tApp = table(A.x, curY, '3. Itemized appliance, AC, TV, fan & equipment schedule', appCols, appRows, { rowH: appRowH });
+  const tApp = table(A.x, curY, '3. Itemized appliance, AC, TV, fan & equipment schedule', appCols, appRows, { rowH: appRowH, size: Math.min(2.3, appRowH * 0.4), fit: true });
   p3.push(tApp.svg);
   curY += tApp.h + 4;
 
@@ -869,8 +969,9 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     ['3. Sizing', `Main breaker sized at In ≥ 1.25 × Ib (${lc.designCurrentA.toFixed(1)} A → ${lc.recommendedBreakerA} A). Incoming Cu XLPE/SWA cable derated for 35 °C Maldives ambient.`],
     ['4. Compliance', 'Design complies with MNBC, IEC 60364, and STELCO / FENAKA utility connection rules. Verify final appliance schedule prior to switchgear procurement.'],
   ];
-  const calcNoteBox = dataBox(A.x, curY, mainW, '4. Calculation notes & compliance', calcNotes, 1.45);
+  const calcNoteBox = dataBox(A.x, curY, mainW, '4. Calculation notes & compliance', calcNotes, Math.min(2, 1.45 * q));
   if (curY + calcNoteBox.h <= A.y + A.h + 2) p3.push(calcNoteBox.svg);
+  else over = true;
 
   // Right sidebar on Sheet 3: Supply & Switchgear Sizing + Solar PV Balance + Legend
   let s3y = A.y;
@@ -886,7 +987,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     ['Incoming feeder', lc.incomingCableSpec],
     ['Surge protection', lc.spdSpec],
     ['Earthing', lc.earthingSpec],
-  ]);
+  ], Math.min(2.3, 1.7 * q));
   p3.push(s3Supply.svg);
   s3y += s3Supply.h + 4;
 
@@ -898,10 +999,13 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
       ['Est. solar yield', `${lc.solar.estDailyKWh.toFixed(1)} kWh/d (${lc.solar.estAnnualKWh.toLocaleString()} kWh/yr)`],
       ['Building demand', `${lc.totalDailyKWh.toFixed(1)} kWh/d (${lc.estMonthlyKWh.toLocaleString()} kWh/mo)`],
       ['Solar offset', `${lc.solar.offsetPct}% of total building energy`],
-    ]);
+    ], Math.min(2.3, 1.7 * q));
     p3.push(s3Solar.svg);
     s3y += s3Solar.h + 4;
   }
+  return { body: p3.join(''), fits: !over && s3y <= A.y + A.h };
+  };
+  const sheet3 = largest(steps(1.6), loadSheet, (t) => t.fits);
 
   const lcAbbr: LegendEntry[] = [
     { sym: 'text', tag: 'DF', label: 'Diversity / coincidence factor applied to connected load' },
@@ -910,12 +1014,12 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { sym: 'text', tag: 'TN-S', label: 'Separate neutral (N) and protective earth (PE) system' },
     { sym: 'text', tag: 'MNBC', label: 'Maldives National Building Code · STELCO / FENAKA' },
   ];
-  const k3 = keySize(lcAbbr)!;
 
   return [
-    { title: 'Electrical single-line diagram', body: p.join(''), legend, key },
-    { title: 'Electrical schedules', body: p2.join(''), legend: abbr, key: { x: dx, y: A.y + A.h - k2.h, w: 74, h: k2.h } },
-    { title: 'Electrical load calculation', body: p3.join(''), legend: lcAbbr, key: { x: sideX, y: A.y + A.h - k3.h, w: 74, h: k3.h } },
+    { title: 'Electrical single-line diagram', body: sheet1.body, legend },
+    { title: 'Electrical schedules', body: p2.join(''), legend: abbr },
+    ...(split ? [{ title: 'Electrical supply and notes', body: boxes2.svg, legend: abbr }] : []),
+    { title: 'Electrical load calculation', body: sheet3.body, legend: lcAbbr },
   ];
 }
 

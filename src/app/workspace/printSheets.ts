@@ -2,12 +2,14 @@
  * Printing sheets with the title-block sidebar: capture what a sheet draws, fill in the title
  * block from the project, studio and billing, and compose A3 pages.
  */
+import { waterRoutes } from '../../engine/waterRoutes';
 import type { BuildingProject } from '../../model/types';
 import type { Project } from '../lib/api';
 import { billing } from '../lib/islepos';
 import { getStudio, DEFAULT_NOTES } from '../lib/studio';
 import { nextPaint, setPrintMode } from '../drawing/printMode';
-import { composeSheet, type LegendEntry, type SheetContent, type SheetInfo, type Stage } from '../../export/sheet';
+import { composeSheet, DRAWING_AREA, type LegendEntry, type SheetContent, type SheetInfo, type Stage } from '../../export/sheet';
+import type { PaperCanvas } from '../drawing/three/ModelView';
 import { MEP_COLOR } from '../drawing/style';
 import { sewerLayout } from '../drawing/plan/sheetPlans';
 import { getSolarConfig, getRoofDrainageConfig, getRoofStructure, ROOF_STRUCTURE_META } from '../../model/types';
@@ -18,6 +20,7 @@ const SHEET_META: Record<string, { title: string; discipline: string; north: boo
   'A-201': { title: 'Elevations', discipline: 'Architectural', north: false },
   'A-301': { title: 'Sections', discipline: 'Architectural', north: false },
   'S-101': { title: 'Structural plan', discipline: 'Structural', north: true },
+  'S-201': { title: 'Structural drawings', discipline: 'Structural', north: false },
   'R-101': { title: 'Roof plan', discipline: 'Architectural', north: true },
   'M-101': { title: 'Water & electrical plan', discipline: 'MEP', north: true },
   'D-101': { title: 'Sewage plan', discipline: 'Plumbing', north: true },
@@ -28,20 +31,20 @@ const SHEET_META: Record<string, { title: string; discipline: string; north: boo
 
 /** What each services symbol on the water & electrical plan stands for. */
 const MEP_KEY: Record<string, { tag?: string; sym?: LegendEntry['sym']; color: string; label: string }> = {
-  mdb: { tag: 'DB', color: MEP_COLOR.power, label: 'Main distribution board' },
+  mdb: { tag: 'DB', color: MEP_COLOR.power, label: 'Distribution board' },
   sub_db: { tag: 'SDB', color: MEP_COLOR.power, label: 'Sub-distribution board' },
   utility_meter: { tag: 'M', color: MEP_COLOR.power, label: 'Utility electricity meter' },
   light_ceiling: { sym: 'light', color: MEP_COLOR.lighting, label: 'Ceiling light point' },
-  switch_1g: { tag: 'S', color: MEP_COLOR.lighting, label: 'Light switch' },
+  switch_1g: { sym: 'switchIEC', color: MEP_COLOR.lighting, label: 'Light switch' },
   outlet_duplex: { sym: 'outlet', color: MEP_COLOR.power, label: 'Twin power socket outlet' },
   ac_split: { tag: 'AC', color: MEP_COLOR.hvac, label: 'Split air-conditioner, indoor unit' },
   ac_condenser: { tag: 'CU', color: MEP_COLOR.hvac, label: 'Air-conditioner condenser (outdoor unit)' },
-  ceiling_fan: { tag: 'F', color: MEP_COLOR.hvac, label: 'Ceiling fan' },
+  ceiling_fan: { sym: 'fanM', color: MEP_COLOR.hvac, label: 'Ceiling fan' },
   water_main: { tag: 'WM', color: MEP_COLOR.plumbingCold, label: 'Water main / meter connection' },
   water_heater: { tag: 'WH', color: MEP_COLOR.plumbingHot, label: 'Water heater' },
   plumb_wc: { tag: 'WC', color: MEP_COLOR.drain, label: 'WC, cold water supply' },
-  plumb_basin: { tag: 'B', color: MEP_COLOR.plumbingCold, label: 'Wash basin' },
-  plumb_sink: { tag: 'K', color: MEP_COLOR.plumbingCold, label: 'Kitchen sink' },
+  plumb_basin: { tag: 'WHB', color: MEP_COLOR.plumbingCold, label: 'Wash basin' },
+  plumb_sink: { tag: 'KS', color: MEP_COLOR.plumbingCold, label: 'Kitchen sink' },
   plumb_shower: { tag: 'SH', color: MEP_COLOR.plumbingCold, label: 'Shower' },
   solar_pv: { tag: 'PV', color: MEP_COLOR.solar, label: 'Solar PV array (on roof)' },
   solar_inv: { tag: 'INV', color: MEP_COLOR.solar, label: 'Solar inverter' },
@@ -82,7 +85,8 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
       return [
         { sym: 'wallGrey', label: 'Wall (structure shown in outline)' },
         { sym: 'column', tag: 'C1', label: 'RC column with its mark (see column schedule)' },
-        { sym: 'footing', label: 'Pad footing below column, dashed' },
+        ...(levelIndex === 0 ? [{ sym: 'footing', label: 'Pad footing below column, dashed' } as LegendEntry] : []),
+        { sym: 'dashed', color: '#1A1917', label: 'RC beam over, mark and width × depth (B, RB, RF)' },
         { sym: 'bubble', tag: 'A', label: 'Structural grid line: letters one way, numbers the other' },
         dims,
       ];
@@ -97,7 +101,8 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
       if (getRoofDrainageConfig(model.roof).gutterEnabled && model.roof.type !== 'flat') {
         out.push({ sym: 'line', color: '#57534E', weight: 0.7, label: 'Gutter along the eaves' });
         out.push({ sym: 'ring', color: INK_HEX, tag: 'RWP', label: 'Rainwater pipe Ø100 uPVC, numbered RWP1, RWP2…' });
-        out.push({ sym: 'tank', label: 'Rainwater tank / soakaway at the foot of RWP1' });
+        const rw = getRoofDrainageConfig(model.roof).waterCollectionMode;
+        out.push(rw === 'garden_redirect' ? { sym: 'dashed', color: '#57534E', label: 'Splash block: rainwater runs to the garden' } : { sym: 'tank', label: rw === 'harvesting_tank' ? 'Rainwater tank at the foot of RWP1' : rw === 'underground_cistern' ? 'Rainwater cistern' : rw === 'municipal_storm' ? 'Silt trap to the storm drain' : 'Soakaway at the foot of RWP1' });
       }
       if (getSolarConfig(model).enabled) out.push({ sym: 'solar', label: 'Solar PV panel' });
       out.push(dims);
@@ -105,10 +110,15 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
     }
     case 'M-101': {
       const out: LegendEntry[] = [];
-      const kinds = new Set(level.mepNodes.map((n) => n.kind));
-      for (const [k, v] of Object.entries(MEP_KEY)) if (kinds.has(k as never)) out.push(v.sym ? { sym: v.sym, color: v.color, label: v.label } : { sym: 'chip', tag: v.tag, color: v.color, label: v.label });
-      const systems = new Set(level.mepCircuits.map((c) => c.system));
-      for (const [k, v] of Object.entries(CIRCUIT_KEY)) if (systems.has(k as never)) out.push(v);
+      const kinds = new Set(level.mepNodes.filter((n) => n.label !== 'EF' && n.label !== 'SD' && n.kind !== 'solar_pv').map((n) => n.kind));
+      for (const [k, v] of Object.entries(MEP_KEY)) if (kinds.has(k as never)) out.push(v.sym ? { sym: v.sym, color: v.color, label: v.label } : { sym: 'text', tag: v.tag, color: v.color, label: v.label });
+      if (level.mepNodes.some((n) => n.label === 'EF')) out.push({ sym: 'text', tag: 'EF', color: MEP_COLOR.hvac, label: 'Extract fan' });
+      if (level.mepNodes.some((n) => n.label === 'SD')) out.push({ sym: 'ring', color: '#57534E', label: 'Smoke detector, ceiling' });
+      if (kinds.has('switch_1g') && kinds.has('light_ceiling')) out.push({ sym: 'line', color: MEP_COLOR.lighting, dash: '1.4 0.8', label: 'Switch and the light it works' });
+      const pipes = waterRoutes(level);
+      if (pipes.some((p) => !p.hot)) out.push(CIRCUIT_KEY.plumbing_cold);
+      if (pipes.some((p) => p.hot)) out.push({ ...CIRCUIT_KEY.plumbing_hot, dash: '1.6 0.8' });
+      if (kinds.has('mdb')) out.push({ sym: 'text', tag: '', label: 'Wiring to the board is concealed: see the single-line diagram' });
       if (!out.length) out.push({ sym: 'text', tag: '—', label: 'No services on this level yet' });
       return out;
     }
@@ -136,7 +146,7 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
         { sym: 'mark', tag: 'W1', label: 'Window / door mark (see schedule)' },
         { sym: 'note', tag: 'Finish', label: 'Material and finish callout' },
         { sym: 'dim', tag: '2 700', label: 'Height in millimetres' },
-        { sym: 'text', tag: '1:100', label: 'People shown for scale (adult approx. 1.7 m)' },
+        { sym: 'text', tag: '1.7 m', label: 'People shown for scale (adult)' },
       ];
     case 'A-301':
       return [
@@ -168,9 +178,9 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
 const INK_HEX = '#1A1917';
 
 /** Sheets that have a drawing worth printing, in set order. */
-export const PRINTABLE = ['A-101', 'S-101', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101', '3D-VIEW'];
+export const PRINTABLE = ['A-101', 'R-101', 'A-201', 'A-301', 'S-101', 'S-201', 'M-101', 'D-101', 'E-101', 'P-101', '3D-VIEW'];
 /** Sheets drawn on paper in the app (plans at true scale, elevations and sections). */
-export const PAPER_SHEETS = ['A-101', 'S-101', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101'];
+export const PAPER_SHEETS = ['A-101', 'S-101', 'S-201', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101'];
 /** Plans with one sheet per level. */
 export const PER_LEVEL = ['A-101', 'S-101', 'M-101', 'D-101'];
 
@@ -222,6 +232,13 @@ export function captureSheet(): SheetContent | null {
     return { inner: diagram.innerHTML, vb: [vb.x, vb.y, vb.width || diagram.clientWidth, vb.height || diagram.clientHeight], metres: false };
   }
   if (canvas) {
+    // The 3D view is drawn again in the sheet's own shape, so it fills the page.
+    const shot = (canvas as PaperCanvas).paperShot;
+    if (shot) {
+      const w = 2400;
+      const h = Math.round((w * DRAWING_AREA.h) / DRAWING_AREA.w);
+      return { inner: `<image href="${shot(DRAWING_AREA.w / DRAWING_AREA.h, w)}" x="0" y="0" width="${w}" height="${h}"/>`, vb: [0, 0, w, h], metres: false };
+    }
     const url = canvas.toDataURL('image/png');
     return { inner: `<image href="${url}" x="0" y="0" width="${canvas.width}" height="${canvas.height}"/>`, vb: [0, 0, canvas.width, canvas.height], metres: false };
   }

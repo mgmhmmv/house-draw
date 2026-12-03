@@ -97,18 +97,22 @@ When changing the design:
 
 Precise edits (preferred whenever possible):
 - The brief lists every element with its id (rooms, walls, openings, furniture, fixtures). Coordinates are plan metres: x east, y south. A level's walls show the building footprint.
-- Use "edits" to change specific elements or place library items. Only use "instruction" alone for whole-design changes the edits can't express (new layout, adding a floor, redesigning rooms).
+- Use "edits" to change specific elements or place library items. Only use "instruction" alone for whole-design changes the edits can't express (a different outline, adding a floor). When you send edits, ONLY the edits are carried out; the instruction is ignored. So the edits must do everything you say in "summary", and "summary" must not claim anything else. Put anything you could not express in "not_done".
 - Ops:
   · add_item {asset, x, y, rotation?, width?, depth?, height?, level?}: place a LIBRARY item (ids in LIBRARY). Rotation in degrees, 0 = item's back to the north. For long runs (fences, hedges) set width to the run length and rotate 90 for north–south runs. Boundary walls and gates: use set_site. x, y is the item's centre.
   · add_opening {asset, wall_id, at?, width?, height?, sill?}: put a door/window library item into a wall; "at" = metres from the wall's start point.
   · add_wall {x1,y1,x2,y2, thickness?, height?, exterior?, material?, level?}
+  · set_rooms {level?, rooms: [{name, category, x, y, w, d}]}: split a floor into rooms inside the outside walls already there, or lay its inside out again. Give EVERY room of that floor as axis-aligned rectangles in the brief's plan coordinates (x, y = north-west corner; w along x, d along y, metres), measured between wall centre lines, using the outside walls' own coordinates; together they fill the outline with no gaps or overlaps. category: living|kitchen|dining|bedroom|bathroom|hallway|garage|office|utility|porch|balcony. The engine builds the partitions, inside doors, missing windows, columns, furniture and services, so do not add those yourself. Give each bedroom, common bathroom and kitchen at least 1.2 m of wall to a hall, living or dining room. On every bathroom set attached_to: the exact name of its bedroom (it is then entered only from inside that bedroom and must share 1.0 m of wall with it), or "" when it is common. Put set_rooms before other edits that rely on it. Not for floors with stairs.
+  · attach_bath {id, to}: make bathroom id attached to bedroom id "to": its door moves to the wall they share and its other doors are closed up. Use this whenever the user wants a bath inside or attached to a room.
   · move {id, x?, y?, dx?, dy?, rotation?} (openings: x/dx are metres along their wall)
   · resize {id, width?, depth?, height?}
-  · set {id, props}: walls {thickness, height, isExterior, isLoadBearing, material}; openings {style, width, height, sillHeight, offset, swingDirection, frameColor "#rrggbb", finish}; rooms {name, category, finish, ceilingHeight}; furniture {elevation, height}; fixtures {label, wattage, model}
+  · set {id, props}: walls {thickness, height, isExterior, isLoadBearing, material}; openings {style, width, height, sillHeight, offset, frameColor "#rrggbb", finish}; rooms {name, category, finish, ceilingHeight}; furniture {elevation, height}; fixtures {label, wattage, model}
   · delete {id}
-  · set_roof {props: type, pitchDeg, overhang, material, parapetHeight}
+  · set_roof {props: type, pitchDeg, overhang, material, parapetHeight, rainwater (garden_redirect is the default; harvesting_tank | underground_cistern | soakaway_pit | municipal_storm only when the user asks), rainwaterTankLitres}
   · set_solar {props: enabled, panelCount, panelWattage, inverterKW, batteryKWh, offsetX, offsetY, rotationDeg, roofFace}
   · set_site {props: plot {x, y, w, d} (plan metres, same axes as the building; the brief's site.plot_m), boundary (true = boundary/compound wall all round the plot), boundaryHeight, boundaryThickness, gates [{side N|S|E|W, at (centre, m along the side from its west/north corner), width (clear, m), kind sliding|swing_double|timber|pedestrian, canopy gable|flat|none, pedestrianWidth (door beside it, 0 = none), color "#rrggbb"}], meterAtGate, boundaryFinish painted_render|fair_face_block|coral_stone|stone_cladding|exposed_brick|timber_slats, boundaryColor "#rrggbb" (null = the finish's own colour)}. Send gates as the full list (it replaces the old one). Use THIS for boundary walls, compound walls and gates — never piece them together from library items. The street is south unless the brief says otherwise; put the gate on the street side.
+- The app's standards engine (British Standards) decides which way doors open, stair geometry, column, beam and footing sizes, wind and rain loads and rainwater pipes. Reason from the brief's "standards" findings; do not choose these values yourself. Only when the user explicitly asks to flip a particular door, use set {swingDirection: 1|-1 and/or hinge: "start"|"end"} on that door, and say what the standards check will think of it.
+- Never propose a change that breaks a limit in "standards"; when a finding needs a layout change (a wider hall, a bigger bedroom, a larger window), say which clause drives it.
 - Keep things outside the building footprint (gardens, gates, boundary) clear of the walls; keep furniture inside its room's extents and clear of doors.
 - When the user refers to a SELECTED element, it is the one they mean.
 - Fixtures (AC units, fans, lights): change the model with set {model} (e.g. ac_condenser_wall = outdoor unit on L brackets fixed to the wall; its depth = 0.30 m unit + the gap to the wall, so use resize {depth} for the gap), set {elevation, rotation}; rotation 0 = the unit's back to the north.
@@ -140,11 +144,12 @@ const ASSIST_TOOLS = [
           items: {
             type: 'object',
             properties: {
-              op: { type: 'string', enum: ['create_asset', 'add_item', 'add_opening', 'add_wall', 'move', 'resize', 'set', 'delete', 'set_roof', 'set_solar', 'set_site'] },
+              op: { type: 'string', enum: ['create_asset', 'add_item', 'add_opening', 'add_wall', 'set_rooms', 'attach_bath', 'move', 'resize', 'set', 'delete', 'set_roof', 'set_solar', 'set_site'] },
               spec: { type: 'object', description: 'create_asset only: the new object (see MODELLING KIT).' },
               id: { type: 'string' },
               asset: { type: 'string' },
               wall_id: { type: 'string' },
+              to: { type: 'string' },
               x: { type: 'number' },
               y: { type: 'number' },
               dx: { type: 'number' },
@@ -164,10 +169,12 @@ const ASSIST_TOOLS = [
               material: { type: 'string' },
               level: { type: 'number' },
               props: { type: 'object' },
+              rooms: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, category: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, d: { type: 'number' }, attached_to: { type: 'string' } }, required: ['name', 'category', 'x', 'y', 'w', 'd'] } },
             },
             required: ['op'],
           },
         },
+        not_done: { type: 'string', description: 'Any part of the request the edits do not do, in plain words. Empty if they do it all.' },
         reasoning: {
           type: 'string',
           description: 'Concise Markdown, shown to the user before they approve: why this approach, how it fits the current plan, knock-on effects and assumptions. 2–5 bullets.',
@@ -226,6 +233,7 @@ export async function handleAssist(env: Env, req: Request): Promise<Response> {
           kind: 'change',
           instruction: call.input.instruction,
           summary: call.input.summary ?? '',
+          notDone: typeof call.input.not_done === 'string' ? call.input.not_done.slice(0, 600) : '',
           reasoning: call.input.reasoning ?? '',
           edits: Array.isArray((call.input as Record<string, unknown>).edits) ? (call.input as Record<string, unknown>).edits : [],
           modelUsed: model,

@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type RefObject } from 'react';
+import { structuralDesign } from '../../../engine/structure';
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import { getRoofStructure, ROOF_STRUCTURE_META, type BuildingProject } from '../../../model/types';
 import { cx } from '../../ui';
@@ -16,6 +17,8 @@ import { buildFrame } from '../model3d/faces';
 import { defaultSections, ELEVATIONS, project, sectionDrawing, uAt, type Drawing } from '../model3d/project';
 import { levelBounds } from '../model3d/faces';
 import { fmtMM } from '../plan/kernel';
+import { buildStructure, disposeStructure } from '../three/structureModel';
+import { structureSolids } from '../../../engine/structureSolids';
 import { composeSheet, placeDrawing, PAPER as SHEET, type SheetInfo } from '../../../export/sheet';
 
 interface Props {
@@ -33,6 +36,8 @@ interface Info {
   notes: Partial<Record<string, string>>;
 }
 
+type Box = { minX: number; minY: number; maxX: number; maxY: number };
+
 interface Annot {
   grid: { label: string; u: number }[];
   /** Wall-to-wall extent along the picture plane. */
@@ -45,6 +50,10 @@ interface Placed extends Annot {
   drawing: Drawing;
   /** Elevations: the 3D model seen square-on, as vector drawing. */
   vector?: VectorDrawing | null;
+  /** Sections: pad footings cut, ground beam size and formation depth. */
+  pads?: { u0: number; u1: number; t: number; cols: { u: number; w: number }[] }[];
+  groundBeam?: { w: number; d: number };
+  beams?: { u0: number; u1: number; z0: number; z1: number; label: string }[]; padDepth?: number; raftBeam?: { w: number; d: number; t: number };
   /** Sections: walls cut on the ground floor (for footings) and the roof line (for trusses). */
   cutWalls?: { u: number; t: number; bearing: boolean }[];
   roofLine?: { a: { u: number; z: number }; b: { u: number; z: number } }[];
@@ -89,7 +98,7 @@ export function ElevationSheet({ model, mode, svgRef, paperInfo }: Props) {
   const choice = printing ? 'all' : options.some((o) => o.id === picked) ? picked : options[0]?.id ?? '';
 
   const drawings = useMemo(() => {
-    const out: ({ key: string; title: string; drawing: Drawing; section: boolean; vector?: VectorDrawing | null; cutWalls?: Placed['cutWalls']; roofLine?: Placed['roofLine']; plate?: number; plateSpan?: [number, number] } & Annot)[] = [];
+    const out: ({ key: string; title: string; drawing: Drawing; section: boolean; vector?: VectorDrawing | null; cutWalls?: Placed['cutWalls']; pads?: Placed['pads']; groundBeam?: Placed['groundBeam']; beams?: { u0: number; u1: number; z0: number; z1: number; label: string }[]; padDepth?: number; raftBeam?: { w: number; d: number; t: number }; roofLine?: Placed['roofLine']; plate?: number; plateSpan?: [number, number] } & Annot)[] = [];
     const b0 = levelBounds(model.levels[0]);
     const corners = [
       { x: b0.minX, y: b0.minY },
@@ -137,9 +146,12 @@ export function ElevationSheet({ model, mode, svgRef, paperInfo }: Props) {
     } else {
       // The 3D model beyond each cut, plus what the cut needs (walls for footings, roof for trusses).
       const parts = buildScene(model, false);
+      const st = structuralDesign(model);
       // The roof is shown by its cut band and its real structure (trusses or rafters, purlins);
       // its far slopes would only hide them.
-      const roots: THREE.Object3D[] = [...parts.levels, parts.roofFrame, parts.site];
+      const frameBeyond = buildStructure(model, ['beams', 'columns'], true);
+      const solids = structureSolids(model).boxes.filter((b) => b.part === 'beams' && b.level >= 0);
+      const roots: THREE.Object3D[] = [...parts.levels, parts.roofFrame, parts.site, frameBeyond.group];
       for (const s of sections) {
         if (choice !== 'all' && choice !== s.id) continue;
         const { view, drawing } = sectionDrawing(model, frame, s);
@@ -185,11 +197,43 @@ export function ElevationSheet({ model, mode, svgRef, paperInfo }: Props) {
           grid: [],
           width: null,
           cutWalls: cuts(model.levels[0]),
+          pads: (st.raft ? [{ center: { x: (st.raft.box.x0 + st.raft.box.x1) / 2, y: (st.raft.box.y0 + st.raft.box.y1) / 2 }, w: st.raft.box.x1 - st.raft.box.x0, d: st.raft.box.y1 - st.raft.box.y0, t: st.raft.thickness, columns: model.levels[0].columns.map((k) => k.label) }] : st.footings).flatMap((f) => {
+            // Where the cut line crosses the pad's outline.
+            const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: f.center.x + (a * f.w) / 2, y: f.center.y + (b * f.d) / 2 }));
+            const us = c.flatMap((q, k) => {
+              const r = c[(k + 1) % 4];
+              const da = depth(q);
+              const db = depth(r);
+              if (da >= 0 === db >= 0) return [];
+              const t = da / (da - db);
+              return [uAt(view, { x: q.x + (r.x - q.x) * t, y: q.y + (r.y - q.y) * t })];
+            });
+            if (us.length < 2) return [];
+            const cols = model.levels[0].columns.filter((k) => f.columns.includes(k.label) && (!st.raft || Math.abs(depth(k.position)) < 0.3)).map((k) => ({ u: uAt(view, k.position), w: k.width }));
+            return [{ u0: Math.min(...us), u1: Math.max(...us), t: f.t, cols: cols.filter((k) => k.u > Math.min(...us) && k.u < Math.max(...us)) }];
+          }),
+          raftBeam: st.raft?.beams[0] ? { w: Math.max(...st.raft.beams.map((b) => b.width)), d: Math.max(...st.raft.beams.map((b) => b.depth)), t: st.raft.thickness } : undefined,
+          // Floor and roof beams where the cut passes through them.
+          beams: solids.flatMap((b) => {
+            const c = [{ x: b.x0, y: b.y0 }, { x: b.x1, y: b.y0 }, { x: b.x1, y: b.y1 }, { x: b.x0, y: b.y1 }];
+            const us = c.flatMap((q, k) => {
+              const r = c[(k + 1) % 4];
+              const da = depth(q);
+              const db = depth(r);
+              if (da >= 0 === db >= 0) return [];
+              const t = da / (da - db);
+              return [uAt(view, { x: q.x + (r.x - q.x) * t, y: q.y + (r.y - q.y) * t })];
+            });
+            return us.length < 2 ? [] : [{ u0: Math.min(...us), u1: Math.max(...us), z0: b.z0, z1: b.z1, label: b.label }];
+          }),
+          groundBeam: st.groundBeams[0] ? { w: st.groundBeams[0].width, d: st.groundBeams[0].depth } : undefined,
+          padDepth: st.depth,
           roofLine,
           plate: top.elevation + Math.max(...top.walls.map((w) => w.height), 2.4),
           plateSpan: topCuts.length >= 2 ? [Math.min(...topCuts.map((c) => c.u)), Math.max(...topCuts.map((c) => c.u))] : undefined,
         });
       }
+      disposeStructure(frameBeyond);
       [...roots, parts.roof].forEach((r) =>
         r.traverse((o) => {
           if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose();
@@ -270,18 +314,25 @@ function Surface({
   // One drawing per sheet. All sheets share one scale (the one the largest drawing needs) so
   // the set reads consistently; sheets stack like pages.
   const PAGE_GAP = 24;
+  // What each drawing really takes on paper (metres), measured once it is drawn.
+  const pageRefs = useRef(new Map<string, SVGGElement>());
+  // Lettering follows the scale, so boxes and scale settle together over a few passes; after that
+  // the scale may only step down, which always ends.
+  const [drawn, setDrawn] = useState<{ placed: Placed[]; boxes: Record<string, Box>; scale: number; passes: number } | null>(null);
+  const measured = drawn?.placed === placed ? drawn : null;
   const layout = useMemo(() => {
     if (!paper) return null;
     const extent = (p: Placed) => {
       const d = p.drawing;
+      if (measured?.boxes[p.key]) return measured.boxes[p.key];
       // What is actually drawn at print text size: datum names on the left (~4 m at 1:100),
       // level values and the notes column on the right, grid bubbles above, title below.
       return { minX: d.uMin - 4.2, maxX: d.uMax + (p.section ? 3 : 8.2), minY: -(d.zMax + 1.6), maxY: p.section ? 3.3 : 2.9 };
     };
-    // One scale for the set (the one the largest drawing needs with its legend beside it).
-    const scale = Math.max(100, ...placed.map((p) => placeDrawing(extent(p), paper.legend).scale));
+    // One scale for the set (the one the largest drawing needs).
+    const scale = measured?.scale ?? Math.max(40, ...placed.map((p) => placeDrawing(extent(p)).scale));
     const pages = placed.map((p, i) => {
-      const pl = placeDrawing(extent(p), paper.legend, scale);
+      const pl = placeDrawing(extent(p), scale);
       const x0 = pl.x0;
       const y0 = pl.y0;
       const info: SheetInfo = {
@@ -291,11 +342,28 @@ function Surface({
         drawingNumber: placed.length > 1 ? `${paper.drawingNumber}-${i + 1}` : paper.drawingNumber,
         sheetOf: `${i + 1} of ${placed.length}`,
       };
-      const frame = composeSheet(null, info, { scale, footerBar: false, key: pl.key }).svg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
+      const frame = composeSheet(null, info, { scale, footerBar: false }).svg.replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
       return { p, x0, y0, frame, top: i * (SHEET.h + PAGE_GAP) };
     });
-    return { scale, m: 1000 / scale, pages };
-  }, [paper, placed]);
+    // Lettering keeps its printed size (about 2 mm) at any scale.
+    return { scale, m: 1000 / scale, text: Math.min(1.2, Math.max(0.55, scale / 100)), pages };
+  }, [paper, placed, measured]);
+  useLayoutEffect(() => {
+    if (!layout) return;
+    const boxes: Record<string, Box> = {};
+    for (const pg of layout.pages) {
+      const b = pageRefs.current.get(pg.p.key)?.getBBox();
+      if (b && b.width > 0.5) boxes[pg.p.key] = { minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height };
+    }
+    const keys = Object.keys(boxes);
+    if (!keys.length) return;
+    const passes = (measured?.passes ?? 0) + 1;
+    const need = Math.max(40, ...keys.map((key) => placeDrawing(boxes[key]).scale));
+    const scale = passes > 3 ? Math.max(need, layout.scale) : need;
+    const old = measured?.boxes;
+    const same = !!old && keys.every((key) => old[key] && (['minX', 'minY', 'maxX', 'maxY'] as const).every((e) => Math.abs(old[key][e] - boxes[key][e]) < 0.02));
+    if (!same || scale !== layout.scale) setDrawn({ placed, boxes, scale, passes });
+  }, [layout, measured, placed]);
   const sheetBounds = { minX: 0, minY: 0, maxX: SHEET.w, maxY: Math.max(1, placed.length) * (SHEET.h + PAGE_GAP) - PAGE_GAP };
   const vp = useViewport(ref, paper ? sheetBounds : bounds, paper ? 24 : 48, paper ? { kMin: 0.25, kMax: 80, oneFingerPan: true } : { oneFingerPan: true });
   // On paper the sheets do not depend on the zoom: build them once, so pan and pinch only move
@@ -308,8 +376,15 @@ function Surface({
           {/* One printed sheet: title block and the drawing at true scale. */}
           <g data-paper-page="">
             <g className="as-scale" fontFamily="Inter, Helvetica, Arial, sans-serif" dangerouslySetInnerHTML={{ __html: pg.frame }} />
-            <g className="as-w" transform={`translate(${pg.x0} ${pg.y0}) scale(${layout.m})`}>
-              <DrawingView p={pg.p} k={1e6} fs={(paperSize) => paperSize} info={frameInfo} />
+            <g
+              ref={(el) => {
+                if (el) pageRefs.current.set(pg.p.key, el);
+                else pageRefs.current.delete(pg.p.key);
+              }}
+              className="as-w"
+              transform={`translate(${pg.x0} ${pg.y0}) scale(${layout.m})`}
+            >
+              <DrawingView p={pg.p} k={1e6} fs={(paperSize) => paperSize * layout.text} info={frameInfo} />
             </g>
           </g>
         </g>
@@ -495,6 +570,12 @@ function DrawingView({ p, k, fs, info }: { p: Placed; k: number; fs: (paper: num
         <>
           <path d={d.cut} fill={INK} stroke={INK} strokeWidth={WEIGHT.cut} />
           <path d={d.roofCut} fill={INK} stroke={INK} strokeWidth={WEIGHT.cut} />
+          {(p.beams ?? []).map((b, i) => (
+            <g key={`bm${i}`}>
+              <rect x={b.u0} y={-b.z1} width={b.u1 - b.u0} height={b.z1 - b.z0} fill="#fff" stroke={INK} strokeWidth={WEIGHT.heavy} />
+              <rect x={b.u0} y={-b.z1} width={b.u1 - b.u0} height={b.z1 - b.z0} fill="url(#as-conc)" />
+            </g>
+          ))}
           {d.rooms.filter((r) => r.name.length * fs(0.24, 11) * 0.6 < r.w - 0.3).map((r, i) => (
             <text key={i} x={r.u} y={-r.z} textAnchor="middle" fontSize={fs(0.24, 11)} fontWeight={600} fill={INK_2} stroke={PAPER} strokeWidth={3} style={{ paintOrder: 'stroke' }}>
               {r.name}
@@ -531,8 +612,8 @@ function DrawingView({ p, k, fs, info }: { p: Placed; k: number; fs: (paper: num
         <Notes
           d={d}
           info={info}
-          // Clear of the longest datum label.
-          x={datumX + 0.3 + Math.max(...datums.map((dt) => dt.name.length + 7)) * textSize * 0.56 + 0.9}
+          // Clear of the level values (the level names stand on the left).
+          x={Math.max(datumX + 1.6, datumX + 0.3 + 7 * textSize * 0.56) + 0.8}
           avoid={datums.map((dt) => -dt.z)}
           textSize={textSize}
         />
@@ -612,7 +693,7 @@ function Notes({ d, info, x, avoid, textSize }: { d: Drawing; info: Info; x: num
     .filter((t) => info.notes[t.kind])
     .sort((a, b) => a.y - b.y || NOTE_ORDER.indexOf(a.kind) - NOTE_ORDER.indexOf(b.kind));
   // Stack notes top to bottom near their targets, never closer than two lines apart.
-  const gap = textSize * 3.2;
+  const gap = textSize * 3.9;
   let last = -Infinity;
   const placed = items.map((t) => {
     let y = Math.max(t.y, last + gap);
@@ -632,7 +713,7 @@ function Notes({ d, info, x, avoid, textSize }: { d: Drawing; info: Info; x: num
           <circle cx={t.u} cy={t.y} r={textSize * 0.28} fill={INK} />
           <polyline points={`${t.u},${t.y} ${x - 0.6},${t.ny} ${x - 0.15},${t.ny}`} fill="none" stroke={INK_2} strokeWidth={WEIGHT.hair} />
           <text x={x} y={t.ny + textSize * 0.35} fontSize={textSize} fill={INK} stroke={PAPER} strokeWidth={3} style={{ paintOrder: 'stroke' }}>
-            {wrap(info.notes[t.kind]!, 30).map((line, i) => (
+            {wrap(info.notes[t.kind]!, 24).map((line, i) => (
               <tspan key={i} x={x} dy={i ? textSize * 1.25 : 0}>
                 {line}
               </tspan>
@@ -682,9 +763,9 @@ function scaleFigures(b: { minX: number; maxX: number; minY: number; maxY: numbe
   };
   // Clear of the building, beside it on the left, so they read as a scale reference and never
   // cover the facade.
-  place('person_man', -halfWidth - 1.4);
-  place('person_woman', -halfWidth - 2.1);
-  place('person_child', -halfWidth - 2.8);
+  place('person_man', -halfWidth - 0.7);
+  place('person_woman', -halfWidth - 1.35);
+  place('person_child', -halfWidth - 1.9);
   g.updateMatrixWorld(true);
   return g;
 }
@@ -717,17 +798,41 @@ function SectionDetails({ p, info, textSize, notes: showNotes }: { p: Placed; in
     out.push(<rect key="bl" x={uL} y={y(sb - hc)} width={uR - uL} height={bl} fill="url(#as-conc)" stroke={INK_3} strokeWidth={0.4} />);
     out.push(<line key="dpm" x1={uL} y1={y(sb)} x2={uR} y2={y(sb)} stroke={INK} strokeWidth={0.8} strokeDasharray="5 2" />);
 
-    // Strip footings with block stems under bearing walls.
+    // Ground beams under the walls, and the pads the cut passes through.
+    const padDepth = p.padDepth ?? 1;
+    for (const [i, f] of (p.pads ?? []).entries())
+      out.push(
+        <g key={`pad${i}`}>
+          <rect x={f.u0 - 0.075} y={y(-padDepth)} width={f.u1 - f.u0 + 0.15} height={0.075} fill="#fff" stroke={INK_3} strokeWidth={0.4} />
+          <rect x={f.u0} y={y(-padDepth + f.t)} width={f.u1 - f.u0} height={f.t} fill="#fff" stroke={INK} strokeWidth={0.8} />
+          <rect x={f.u0} y={y(-padDepth + f.t)} width={f.u1 - f.u0} height={f.t} fill="url(#as-conc)" />
+          {f.cols.map((c, k) => (
+            <g key={k}>
+              <rect x={c.u - c.w / 2} y={y(sb)} width={c.w} height={sb + padDepth - f.t} fill="#fff" stroke={INK} strokeWidth={0.8} />
+              <rect x={c.u - c.w / 2} y={y(sb)} width={c.w} height={sb + padDepth - f.t} fill="url(#as-conc)" />
+            </g>
+          ))}
+        </g>
+      );
     for (const [i, w] of bearing.entries()) {
-      const fw = Math.max(0.6, w.t * 2.6);
-      const fb = -0.9;
-      const ft = -0.65;
+      if (p.raftBeam) {
+        // Foundation beam on the raft, then solid block up to the ground slab.
+        const b = { ...p.raftBeam, w: Math.min(p.raftBeam.w, 0.6) };
+        const up = Math.max(0, b.d - b.t);
+        out.push(
+          <g key={`fb${i}`}>
+            <rect x={w.u - 0.1} y={y(sb)} width={0.2} height={Math.max(0, sb + padDepth - b.t - up)} fill="#fff" stroke={INK} strokeWidth={0.6} />
+            <rect x={w.u - b.w / 2} y={y(-padDepth + b.t + up)} width={b.w} height={up} fill="#fff" stroke={INK} strokeWidth={0.8} />
+            <rect x={w.u - b.w / 2} y={y(-padDepth + b.t + up)} width={b.w} height={up} fill="url(#as-conc)" />
+          </g>
+        );
+        continue;
+      }
+      const gb = p.groundBeam ?? { w: 0.2, d: 0.4 };
       out.push(
         <g key={`ft${i}`}>
-          <rect x={w.u - fw / 2} y={y(ft)} width={fw} height={ft - fb} fill="#fff" stroke={INK} strokeWidth={0.8} />
-          <rect x={w.u - fw / 2} y={y(ft)} width={fw} height={ft - fb} fill="url(#as-conc)" />
-          <rect x={w.u - w.t / 2} y={y(sb)} width={w.t} height={sb - ft} fill="#fff" stroke={INK} strokeWidth={0.8} />
-          <rect x={w.u - w.t / 2} y={y(sb)} width={w.t} height={sb - ft} fill="url(#as-block)" />
+          <rect x={w.u - gb.w / 2} y={y(sb)} width={gb.w} height={gb.d} fill="#fff" stroke={INK} strokeWidth={0.8} />
+          <rect x={w.u - gb.w / 2} y={y(sb)} width={gb.w} height={gb.d} fill="url(#as-conc)" />
         </g>
       );
     }

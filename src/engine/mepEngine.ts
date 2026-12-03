@@ -1,3 +1,6 @@
+import { waterRoutes } from './waterRoutes';
+import { fittingIn } from './furnish';
+import { rainwaterDesign } from './rainwater';
 import { moduleLabel, pvString } from '../model/pvModule';
 import {
   BuildingProject,
@@ -503,6 +506,53 @@ export function pickClearRoomWallSpot(
     }
   }
   return pointOnRoomWallSide(b, side, clampCoord(preferredCoord), inset);
+}
+
+/** Longest stretch of a room's side clear of doors and windows: its middle and length. */
+export function clearStretch(room: Room, level: FloorLevel, side: WallSide): { mid: number; len: number } {
+  const b = getRoomBounds(room);
+  const h = side === 'north' || side === 'south';
+  const start = (h ? b.minX : b.minY) + 0.15;
+  const end = (h ? b.maxX : b.maxY) - 0.15;
+  const ops = findRoomWallOpenings(room, level)
+    .openings.filter((o) => o.side === side)
+    .map((o) => [o.coord - o.width / 2 - 0.1, o.coord + o.width / 2 + 0.1] as [number, number])
+    .sort((p, q) => p[0] - q[0]);
+  // Only where there is a wall at all (not the open side of a room).
+  const c = side === 'north' ? b.minY : side === 'south' ? b.maxY : side === 'west' ? b.minX : b.maxX;
+  const solid = level.walls.filter((w) => (h ? Math.abs(w.start.y - w.end.y) < 0.05 && Math.abs(w.start.y - c) < 0.2 : Math.abs(w.start.x - w.end.x) < 0.05 && Math.abs(w.start.x - c) < 0.2)).map((w) => (h ? [Math.min(w.start.x, w.end.x), Math.max(w.start.x, w.end.x)] : [Math.min(w.start.y, w.end.y), Math.max(w.start.y, w.end.y)]));
+  let best = { mid: (start + end) / 2, len: 0 };
+  let t = start;
+  for (const [a, z] of [...ops, [end, end] as [number, number]]) {
+    for (const [s0, s1] of solid) {
+      const lo = Math.max(t, s0);
+      const hi = Math.min(a, s1);
+      if (hi - lo > best.len) best = { mid: (lo + hi) / 2, len: hi - lo };
+    }
+    t = Math.max(t, z);
+  }
+  return best;
+}
+
+/** A place for a board, inverter or battery: on the clearest wall, 0.65 m from the others. */
+export function boardSpot(room: Room, level: FloorLevel, taken: Point2D[]): { position: Point2D; wallSide: WallSide } {
+  const b = getRoomBounds(room);
+  const doors = findRoomWallOpenings(room, level).openings.filter((o) => o.kind === 'door');
+  const at = (side: WallSide, c: number) => {
+    const w = level.walls.find((x) => (side === 'north' || side === 'south' ? Math.abs(x.start.y - x.end.y) < 0.05 && Math.abs(x.start.y - (side === 'north' ? b.minY : b.maxY)) < 0.2 : Math.abs(x.start.x - x.end.x) < 0.05 && Math.abs(x.start.x - (side === 'west' ? b.minX : b.maxX)) < 0.2));
+    return pointOnRoomWallSide(b, side, c, (w?.thickness ?? 0.12) / 2 + 0.08);
+  };
+  const sides = (['west', 'east', 'north', 'south'] as WallSide[])
+    .map((side) => ({ side, ...clearStretch(room, level, side), door: doors.some((o) => o.side === side) }))
+    .sort((p, q) => Number(p.door) - Number(q.door) || q.len - p.len);
+  for (const s of sides)
+    for (const off of [0, -0.35, 0.35, -0.7, 0.7, -1.05, 1.05]) {
+      if (Math.abs(off) > s.len / 2 - 0.25 && off !== 0) continue;
+      if (s.len < 0.5) continue;
+      const q = at(s.side, s.mid + off);
+      if (taken.every((x) => Math.hypot(x.x - q.x, x.y - q.y) >= 0.65)) return { position: q, wallSide: s.side };
+    }
+  return { position: at(sides[0].side, sides[0].mid), wallSide: sides[0].side };
 }
 
 /** Finds a room's primary entry door & wall (preferring interior doors, else interior spine wall). */
@@ -1795,6 +1845,36 @@ export function computeHVACReport(project: BuildingProject): HVACEngineeringRepo
   };
 }
 
+/** Is this spot against a wall, clear of its doors and windows? */
+function onSolidWall(level: FloorLevel, p: Point2D): boolean {
+  return level.walls.some((w) => {
+    const L = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) || 1;
+    const dx = (w.end.x - w.start.x) / L;
+    const dy = (w.end.y - w.start.y) / L;
+    const t = (p.x - w.start.x) * dx + (p.y - w.start.y) * dy;
+    const off = Math.abs((p.x - w.start.x) * -dy + (p.y - w.start.y) * dx);
+    return t > 0.1 && t < L - 0.1 && off < w.thickness / 2 + 0.2 && !level.openings.some((o) => o.wallId === w.id && Math.abs(o.offset * L - t) < o.width / 2 + 0.08);
+  });
+}
+
+/** Which way along the wall the door's handle is: switches go on that side. */
+function latchSide(level: FloorLevel, side: WallSide, rb: { minX: number; maxX: number; minY: number; maxY: number }, coord: number): 1 | -1 {
+  const h = side === 'north' || side === 'south';
+  const c = side === 'north' ? rb.minY : side === 'south' ? rb.maxY : side === 'west' ? rb.minX : rb.maxX;
+  for (const o of level.openings) {
+    if (o.kind !== 'door') continue;
+    const w = level.walls.find((x) => x.id === o.wallId);
+    if (!w) continue;
+    const x = w.start.x + (w.end.x - w.start.x) * o.offset;
+    const y = w.start.y + (w.end.y - w.start.y) * o.offset;
+    if (Math.abs((h ? y : x) - c) > 0.2 || Math.abs((h ? x : y) - coord) > 0.15) continue;
+    const dir = (h ? w.end.x - w.start.x : w.end.y - w.start.y) >= 0 ? 1 : -1;
+    // Hinged at the start: the handle is towards the wall's end.
+    return ((o.hinge ?? 'start') === 'start' ? dir : -dir) as 1 | -1;
+  }
+  return 1;
+}
+
 export function autoPopulateMEPForLevel(
   level: FloorLevel,
   solarEnabled = true,
@@ -1876,8 +1956,8 @@ export function autoPopulateMEPForLevel(
       kind: 'mdb',
       system: 'electrical',
       position: mdbPos,
-      label: `MDB-${level.index + 1}`,
-      wallSide: defaultMdbSide,
+      label: level.index === 0 ? 'MDB' : `DB-${level.index + 1}`,
+      wallSide: level.mepNodes.find((n) => n.kind === 'mdb')?.wallSide ?? defaultMdbSide,
     },
     ...(level.index === 0
       ? [
@@ -1900,10 +1980,8 @@ export function autoPopulateMEPForLevel(
     },
   ];
 
-  const subMainCircuits: MEPCircuit[] = [];
   const roomBranchCircuits: MEPCircuit[] = [];
   const splitPositions: Point2D[] = [];
-  const coldPts: Point2D[] = [waterMainPos];
   const drainPts: Point2D[] = [];
 
   level.rooms.forEach((r, rIdx) => {
@@ -1911,7 +1989,6 @@ export function autoPopulateMEPForLevel(
     const rb = getRoomBounds(r);
     const rArea = Math.max(6, polygonArea(r.polygon));
     const roomCode = `${level.index + 1}${String(rIdx + 1).padStart(2, '0')}`;
-    const subDbLabel = `DB-${roomCode}`;
     const placedInRoom: Point2D[] = [];
     if (hallRoom && hallRoom.id === r.id) {
       placedInRoom.push(mdbPos);
@@ -1919,57 +1996,15 @@ export function autoPopulateMEPForLevel(
 
     const { entrySide, doorCoord, doorHalfW, sideIsInterior } = findRoomEntryWallAndDoor(r, level);
 
-    // 1. Room Sub-Distribution Board (Sub-DB) flush on interior wall near room entry
-    const subDbSide: WallSide = sideIsInterior[entrySide]
-      ? entrySide
-      : adjSides[entrySide].find((s) => sideIsInterior[s]) ?? oppSide[entrySide];
-    const subDbPref =
-      subDbSide === entrySide
-        ? doorCoord - (doorHalfW + 0.52)
-        : subDbSide === 'north' || subDbSide === 'south'
-        ? rb.minX + 0.75
-        : rb.minY + 0.75;
-
-    const existingSubDb = level.mepNodes.find(
-      (n) =>
-        n.kind === 'sub_db' &&
-        (n.roomId === r.id || n.label === subDbLabel) &&
-        n.position.x >= rb.minX - 0.3 &&
-        n.position.x <= rb.maxX + 0.3 &&
-        n.position.y >= rb.minY - 0.3 &&
-        n.position.y <= rb.maxY + 0.3
-    );
-    const subDbPos = existingSubDb
-      ? { x: Number(existingSubDb.position.x.toFixed(2)), y: Number(existingSubDb.position.y.toFixed(2)) }
-      : pickClearRoomWallSpot(r, level, subDbSide, subDbPref, 0.08, placedInRoom);
-    const subDbWallSide = existingSubDb?.wallSide ?? subDbSide;
-    placedInRoom.push(subDbPos);
-
-    nodes.push({
-      id: existingSubDb?.id ?? uid('mep'),
-      kind: 'sub_db',
-      system: 'electrical',
-      position: subDbPos,
-      circuitId: `SM-${roomCode}`,
-      label: subDbLabel,
-      roomId: r.id,
-      wallSide: subDbWallSide,
-    });
-
-    subMainCircuits.push({
-      id: `SM-${roomCode}`,
-      name: `Sub-Main Feeder MDB → ${subDbLabel} (${r.name})`,
-      system: 'electrical_submain',
-      points: computeInWallPath2D(mdbPos, subDbPos, level),
-      spec: '3×4.0mm² CU/XLPE/LSZH in 25mm Concealed Wall Conduit',
-    });
+    // 1. Final circuits run from the floor's own board; there are no boards in rooms.
+    const subDbPos = mdbPos;
 
     // 2. Wall Switch mounted strictly on entry wall latch side
     const swPos = pickClearRoomWallSpot(
       r,
       level,
       entrySide,
-      doorCoord + (doorHalfW + 0.22),
+      doorCoord + latchSide(level, entrySide, rb, doorCoord) * (doorHalfW + 0.22),
       0.08,
       placedInRoom
     );
@@ -2001,28 +2036,40 @@ export function autoPopulateMEPForLevel(
       id: `L-${roomCode}`,
       name: `${r.name} Lighting Circuit`,
       system: 'electrical_light',
-      points: [...routeAlongRoomWalls2D(subDbPos, swPos, r, 0.06), lightPos],
+      points: [...computeInWallPath2D(subDbPos, swPos, level), lightPos],
       spec: '2×1.5mm² + 1.5mm²E CU/PVC in 20mm Conduit',
     });
 
     // 4. Wall-Mounted Duplex Socket Outlets + In-Wall Power Circuit
-    if (r.category !== 'porch' && r.category !== 'balcony') {
-      const twoSockets = r.category !== 'hallway' && r.category !== 'bathroom';
+    // No sockets in bathrooms (BS 7671 section 701).
+    if (r.category !== 'porch' && r.category !== 'balcony' && r.category !== 'bathroom') {
+      const twoSockets = r.category !== 'hallway';
       const side1 =
-        r.category === 'hallway' || r.category === 'bathroom'
+        r.category === 'hallway'
           ? adjSides[entrySide].find((s) => sideIsInterior[s]) ?? adjSides[entrySide][0]
           : oppSide[entrySide];
-      const pref1 = side1 === 'north' || side1 === 'south' ? rb.cx : rb.cy;
-      const out1Pos = pickClearRoomWallSpot(r, level, side1, pref1, 0.08, placedInRoom);
-      placedInRoom.push(out1Pos);
-
-      const outletSpecs: Array<{ pos: Point2D; side: WallSide }> = [{ pos: out1Pos, side: side1 }];
+      // On a real wall: an open side of the room has nowhere to put one.
+      const spotOn = (first: WallSide[]): { pos: Point2D; side: WallSide } | null => {
+        for (const side of [...first, ...(['north', 'south', 'east', 'west'] as WallSide[]).filter((x) => !first.includes(x))]) {
+          const c0 = side === 'north' || side === 'south' ? rb.cx : rb.cy;
+          const half = (side === 'north' || side === 'south' ? rb.maxX - rb.minX : rb.maxY - rb.minY) / 2 - 0.3;
+          for (const off of [0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8]) {
+            if (Math.abs(off) > half) continue;
+            const pos = pickClearRoomWallSpot(r, level, side, c0 + off, 0.08, placedInRoom);
+            if (onSolidWall(level, pos) && placedInRoom.every((q) => Math.hypot(q.x - pos.x, q.y - pos.y) > 0.4)) return { pos, side };
+          }
+        }
+        return null;
+      };
+      const o1 = spotOn([side1]);
+      if (o1) placedInRoom.push(o1.pos);
+      const outletSpecs: Array<{ pos: Point2D; side: WallSide }> = o1 ? [o1] : [];
       if (twoSockets) {
-        const side2 = adjSides[entrySide][0];
-        const pref2 = side2 === 'north' || side2 === 'south' ? rb.cx : rb.cy;
-        const out2Pos = pickClearRoomWallSpot(r, level, side2, pref2, 0.08, placedInRoom);
-        placedInRoom.push(out2Pos);
-        outletSpecs.push({ pos: out2Pos, side: side2 });
+        const o2 = spotOn([...adjSides[entrySide], oppSide[entrySide]].filter((x) => x !== o1?.side) as WallSide[]);
+        if (o2) {
+          placedInRoom.push(o2.pos);
+          outletSpecs.push(o2);
+        }
       }
 
       const wattPerOutlet = r.category === 'kitchen' ? 1100 : twoSockets ? 220 : 350;
@@ -2039,7 +2086,7 @@ export function autoPopulateMEPForLevel(
           roomId: r.id,
           wallSide: o.side,
         });
-        const seg = routeAlongRoomWalls2D(prevP, o.pos, r, 0.06);
+        const seg = prevP === subDbPos ? computeInWallPath2D(prevP, o.pos, level) : routeAlongRoomWalls2D(prevP, o.pos, r, 0.06);
         pwrPts.push(...(pwrPts.length === 0 ? seg : seg.slice(1)));
         prevP = o.pos;
       }
@@ -2080,11 +2127,12 @@ export function autoPopulateMEPForLevel(
     ) {
       const btuK = rArea > 26 ? 24 : rArea > 18 ? 18 : rArea > 12 ? 12 : 9;
       const acW = Math.round((btuK / 3.412) * 280);
-      const acSide: WallSide =
-        (['north', 'south', 'east', 'west'] as WallSide[]).find((s) => !sideIsInterior[s] && s !== entrySide) ??
-        oppSide[entrySide];
-      const acPref = acSide === 'north' || acSide === 'south' ? rb.cx : rb.cy;
-      const acPos = pickClearRoomWallSpot(r, level, acSide, acPref, 0.10, placedInRoom);
+      // The clearest stretch of wall that takes the 0.9 m unit, outside walls first.
+      const acWalls = (['north', 'south', 'east', 'west'] as WallSide[]).map((side) => ({ side, ...clearStretch(r, level, side) })).filter((s) => s.len >= 1.0);
+      acWalls.sort((p, q) => Number(sideIsInterior[p.side]) - Number(sideIsInterior[q.side]) || q.len - p.len);
+      const acSide: WallSide = acWalls[0]?.side ?? oppSide[entrySide];
+      const acPref = acWalls[0]?.mid ?? (acSide === 'north' || acSide === 'south' ? rb.cx : rb.cy);
+      const acPos = pointOnRoomWallSide(rb, acSide, acPref, sideIsInterior[acSide] ? 0.19 : 0.24);
       placedInRoom.push(acPos);
       nodes.push({
         id: uid('mep'),
@@ -2098,7 +2146,7 @@ export function autoPopulateMEPForLevel(
         wallSide: acSide,
       });
       splitPositions.push(acPos);
-      roomHvacPts.push(...routeAlongRoomWalls2D(subDbPos, acPos, r, 0.06));
+      roomHvacPts.push(...computeInWallPath2D(subDbPos, acPos, level));
     }
 
     // 7. Smoke detectors per NFPA 72 (Living, Hallway, Bedrooms, Kitchen)
@@ -2116,10 +2164,16 @@ export function autoPopulateMEPForLevel(
     }
 
     // 8. Plumbing fixtures, wall Water Heater & ASHRAE 62.2 Exhaust Fan for bathroom / kitchen / utility
+    // Extract fan high on an outside wall (or the clearest wall there is).
+    const efWalls = (['north', 'south', 'east', 'west'] as WallSide[]).map((side) => ({ side, ...clearStretch(r, level, side) })).filter((s) => s.len >= 0.4);
+    efWalls.sort((p, q) => Number(sideIsInterior[p.side]) - Number(sideIsInterior[q.side]) || q.len - p.len);
+    const ef = efWalls[0];
+    const efSpot = ef ? { position: pointOnRoomWallSide(rb, ef.side, ef.mid, sideIsInterior[ef.side] ? 0.12 : 0.18), wallSide: ef.side } : { position: { x: Number(c.x.toFixed(2)), y: Number(c.y.toFixed(2)) } };
     if (r.category === 'bathroom') {
-      const wcPos = { x: Number((c.x - 0.5).toFixed(2)), y: Number((c.y - 0.4).toFixed(2)) };
-      const basinPos = { x: Number((c.x + 0.5).toFixed(2)), y: Number((c.y - 0.4).toFixed(2)) };
-      const showerPos = { x: Number((c.x + 0.5).toFixed(2)), y: Number((c.y + 0.5).toFixed(2)) };
+      // To the fittings on the plan where there are some.
+      const wcPos = fittingIn(level, r, ['wc']) ?? { x: Number((c.x - 0.5).toFixed(2)), y: Number((c.y - 0.4).toFixed(2)) };
+      const basinPos = fittingIn(level, r, ['basin_wall', 'sink']) ?? { x: Number((c.x + 0.5).toFixed(2)), y: Number((c.y - 0.4).toFixed(2)) };
+      const showerPos = fittingIn(level, r, ['shower', 'bathtub']) ?? { x: Number((c.x + 0.5).toFixed(2)), y: Number((c.y + 0.5).toFixed(2)) };
       const whSide: WallSide = adjSides[entrySide][1];
       const whPref = whSide === 'north' || whSide === 'south' ? rb.cx : rb.cy;
       const whPos = pickClearRoomWallSpot(r, level, whSide, whPref, 0.10, placedInRoom);
@@ -2144,32 +2198,32 @@ export function autoPopulateMEPForLevel(
           id: uid('mep'),
           kind: 'ac_split',
           system: 'electrical',
-          position: { x: Number(c.x.toFixed(2)), y: Number((c.y + 0.5).toFixed(2)) },
+          ...efSpot,
+          model: 'exhaust_fan',
           wattage: 35,
           circuitId: `L-${roomCode}`,
           label: 'EF',
           roomId: r.id,
         }
       );
-      roomHvacPts.push(...routeAlongRoomWalls2D(subDbPos, whPos, r, 0.06));
-      coldPts.push(wcPos, basinPos, showerPos);
+      roomHvacPts.push(...computeInWallPath2D(subDbPos, whPos, level));
       drainPts.push(wcPos, basinPos, showerPos);
-    } else if (r.category === 'kitchen' || r.category === 'utility') {
-      const sinkPos = { x: Number((c.x + 0.6).toFixed(2)), y: Number((c.y - 0.5).toFixed(2)) };
+    } else if (r.category === 'kitchen' || (r.category === 'utility' && !/store|storage/i.test(r.name))) {
+      const sinkPos = fittingIn(level, r, ['kitchen_counter', 'washing_machine']) ?? { x: Number((c.x + 0.6).toFixed(2)), y: Number((c.y - 0.5).toFixed(2)) };
       nodes.push(
         { id: uid('mep'), kind: 'plumb_sink', system: 'plumbing', position: sinkPos, dfu: 2, label: 'KS', roomId: r.id },
         {
           id: uid('mep'),
           kind: 'ac_split',
           system: 'electrical',
-          position: { x: Number((c.x - 0.6).toFixed(2)), y: Number((c.y - 0.6).toFixed(2)) },
+          ...efSpot,
+          model: 'exhaust_fan',
           wattage: 65,
           circuitId: `L-${roomCode}`,
           label: 'EF',
           roomId: r.id,
         }
       );
-      coldPts.push(sinkPos);
       drainPts.push(sinkPos);
     }
 
@@ -2278,7 +2332,6 @@ export function autoPopulateMEPForLevel(
           },
         ]
       : []),
-    ...subMainCircuits,
     ...roomBranchCircuits,
   ];
   if (splitPositions.length > 0 && cduPositions.length > 0) {
@@ -2298,15 +2351,15 @@ export function autoPopulateMEPForLevel(
       spec: 'Ø25mm uPVC Insulated Drain @ 1:100',
     });
   }
-  if (coldPts.length > 1) {
+  waterRoutes({ ...level, mepNodes: nodes }).forEach((w, k) =>
     circuits.push({
-      id: `CW${level.index + 1}`,
-      name: `Cold Water Supply Header`,
-      system: 'plumbing_cold',
-      points: coldPts,
-      spec: 'Ø25mm PN20 PPR Insulated Pipe',
-    });
-  }
+      id: `${w.hot ? 'HW' : 'CW'}${level.index + 1}-${k + 1}`,
+      name: w.hot ? 'Hot water from the heater' : 'Cold water supply',
+      system: w.hot ? 'plumbing_hot' : 'plumbing_cold',
+      points: w.points,
+      spec: w.hot ? 'Ø20mm PPR, insulated' : 'Ø25mm PN20 PPR',
+    })
+  );
   if (drainPts.length > 0) {
     circuits.push({
       id: `DR${level.index + 1}`,
@@ -2659,17 +2712,16 @@ export function computePlumbingRiser(project: BuildingProject): PlumbingRiserRep
   const hydraulicKW = (9.81 * (pumpFlowLpm / 60000) * pumpHeadMeters) / 0.45;
   const pumpKW = pumped ? [0.37, 0.55, 0.75, 1.1, 1.5, 2.2].find((k) => k >= hydraulicKW) ?? 2.2 : 0;
 
-  // BS EN 12056-3 Roof Stormwater Runoff: Q = C * i * A / 3600 (Maldives monsoon i=140 mm/h vs 75 mm/h)
-  const hvacCfg = getHVACConfig(project);
+  // Roof runoff to BS EN 12056-3 for the site's rainfall, with wind-driven rain.
   const drainage = getRoofDrainageConfig(project.roof);
   const gutterMeta = GUTTER_PROFILE_META[drainage.gutterProfile];
   const collectMeta = WATER_COLLECTION_META[drainage.waterCollectionMode];
-  const isMaldives = hvacCfg.climateZone === 'maldives_tropical';
   const gBB = project.levels[0] ? levelBoundingBox(project.levels[0]) : { width: 12, depth: 10 };
   const ov = project.roof.overhang;
   const roofCatchmentM2 = Number(((gBB.width + ov * 2) * (gBB.depth + ov * 2)).toFixed(1));
-  const rainfallIntensityMmh = isMaldives ? 140 : 75;
-  const stormwaterRunoffLps = Number(((0.95 * rainfallIntensityMmh * roofCatchmentM2) / 3600).toFixed(2));
+  const rain = rainwaterDesign(project);
+  const rainfallIntensityMmh = rain.intensity;
+  const stormwaterRunoffLps = Number(rain.totalFlow.toFixed(2));
   const rainwaterDownpipesCount = drainage.gutterEnabled
     ? Math.max(2, drainage.downpipeCount)
     : 0;

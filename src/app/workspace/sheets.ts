@@ -1,4 +1,4 @@
-import { Box, Building, Calculator, Receipt, Droplets, Fan, Grid3x3, Home, LayoutDashboard, Layers, PlugZap, Scissors, Waves, type LucideIcon } from 'lucide-react';
+import { Box, Building, Calculator, Receipt, Droplets, Fan, Grid3x3, Home, LayoutDashboard, Layers, PlugZap, Scissors, ShieldCheck, Columns3, Waves, type LucideIcon } from 'lucide-react';
 import type { ActiveSheetId } from '../../model/types';
 
 /** Drawing sheets come from the model; Billing is the one sheet that is not a drawing. */
@@ -34,13 +34,18 @@ export const SHEET_GROUPS: { label: string; sheets: SheetDef[] }[] = [
   {
     label: 'Engineering',
     sheets: [
-      { id: 'S-101', slug: 'structure', name: 'Structure', short: 'Structure', code: 'S-101', icon: Grid3x3, plan: true },
+      { id: 'S-101', slug: 'structure', name: 'Structure plan', short: 'Structure', code: 'S-101', icon: Grid3x3, plan: true },
+      { id: 'S-201', slug: 'structural', name: 'Structural drawings', short: 'Footings', code: 'S-201', icon: Columns3 },
       { id: 'M-101', slug: 'mep', name: 'Water & electrical', short: 'Services', code: 'M-101', icon: Layers, plan: true },
       { id: 'D-101', slug: 'sewage', name: 'Sewage plan', short: 'Sewage', code: 'D-101', icon: Waves, levels: true, paperOnly: true },
       { id: 'H-101', slug: 'hvac', name: 'HVAC & cooling', short: 'HVAC', code: 'H-101', icon: Fan },
       { id: 'E-101', slug: 'electrical', name: 'Electrical', short: 'Electrical', code: 'E-101', icon: PlugZap },
       { id: 'P-101', slug: 'plumbing', name: 'Plumbing', short: 'Plumbing', code: 'P-101', icon: Droplets },
     ],
+  },
+  {
+    label: 'Checks',
+    sheets: [{ id: 'G-101', slug: 'standards', name: 'Standards & checks', short: 'Standards', code: 'BS', icon: ShieldCheck }],
   },
   {
     label: 'Cost & billing',

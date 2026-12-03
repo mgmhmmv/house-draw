@@ -1,3 +1,4 @@
+import { solveDoors } from '../../engine/doors';
 import { moduleLabel, moduleOf, pvString } from '../../model/pvModule';
 import { useState, type ReactNode } from 'react';
 import { ASSETS, assetFor, CATEGORIES } from '../drawing/assets/catalog';
@@ -35,6 +36,7 @@ import {
   BOUNDARY_FINISHES,
   type BoundaryFinish,
 } from '../../model/types';
+import { offsetBasis } from '../../engine/solarMove';
 import { computeTotalFloorArea, polygonArea, uid, wallLength } from '../../engine/geometry';
 import { mepAsset } from '../drawing/assets/render';
 import { FACADE_MATERIAL_OPTIONS, FLOOR_FINISH_OPTIONS, INTERIOR_WALL_OPTIONS, ROOF_MATERIAL_OPTIONS } from '../../components/Viewport3D';
@@ -287,7 +289,7 @@ export function Inspector({ model, levelIndex, selection, onCommit, onDelete, on
           {header(
             o.kind === 'door' ? 'Door' : 'Window',
             o.label || title(o.style),
-            <Button size="sm" variant="ghost" title="Flip swing" aria-label="Flip swing" icon={<FlipHorizontal className="h-4 w-4" />} onClick={() => set((x) => (x.swingDirection = x.swingDirection === 1 ? -1 : 1))} />
+            <Button size="sm" variant="ghost" title="Flip swing" aria-label="Flip swing" icon={<FlipHorizontal className="h-4 w-4" />} onClick={() => set((x) => ((x.swingDirection = x.swingDirection === 1 ? -1 : 1), (x.swingLocked = true)))} />
           )}
           <Section title="Size">
             <Row label="Width">
@@ -313,6 +315,40 @@ export function Inspector({ model, levelIndex, selection, onCommit, onDelete, on
               <Text value={o.label ?? ''} onChange={(v) => set((x) => (x.label = v))} />
             </Row>
           </Section>
+          {o.kind === 'door' && (o.style === 'single' || o.style === 'double') && (
+            <Section title="Handing">
+              {o.style === 'single' && (
+                <Row label="Hung on">
+                  <Choice
+                    value={o.hinge ?? 'start'}
+                    options={[
+                      { value: 'start', label: 'Wall start jamb' },
+                      { value: 'end', label: 'Wall end jamb' },
+                    ]}
+                    onChange={(v) => set((x) => ((x.hinge = v as 'start' | 'end'), (x.swingLocked = true)))}
+                  />
+                </Row>
+              )}
+              <Row label="Set by">
+                <Choice
+                  value={o.swingLocked ? 'user' : 'rule'}
+                  options={[
+                    { value: 'rule', label: 'Standards' },
+                    { value: 'user', label: 'Me' },
+                  ]}
+                  onChange={(v) => {
+                    if (v === 'user') return set((x) => (x.swingLocked = true));
+                    edit((m) => {
+                      const l = lvl(m);
+                      const i = m.levels.indexOf(l);
+                      delete l.openings.find((x) => x.id === o.id)!.swingLocked;
+                      l.openings = solveDoors(l, i > 0 ? m.levels[i - 1] : null, { only: new Set([o.id]) }).openings;
+                    });
+                  }}
+                />
+              </Row>
+            </Section>
+          )}
           <Section title="Finish">
             <Row label={o.kind === 'door' ? 'Door colour' : 'Frame colour'}>
               <Swatches value={o.frameColor} presets={FRAME_COLORS} onChange={(v) => set((x) => (v ? (x.frameColor = v) : delete x.frameColor))} />
@@ -1087,7 +1123,7 @@ function SolarSelection({
   const r2 = (v: number) => Math.round(v * 100) / 100;
   const setOff = (x: number, y: number) =>
     edit((m) => {
-      const s = getSolarConfig(m);
+      const s = { ...getSolarConfig(m), ...offsetBasis(m) };
       m.solar = panelMode ? { ...s, panelOffsets: { ...(s.panelOffsets ?? {}), [index!]: { x: r2(x), y: r2(y) } } } : { ...s, offsetX: r2(x), offsetY: r2(y) };
     });
   return (

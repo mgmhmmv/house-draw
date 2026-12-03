@@ -32,12 +32,13 @@ An interactive, web-deployable architectural & structural engineering CAD/BIM st
 ```bash
 npm install
 cp .dev.vars.example .dev.vars        # add ANTHROPIC_API_KEY and ISLEPOS_KEY_SECRET
-npm run db:migrate                    # local D1 (stored in .wrangler/)
-npm run dev:api                       # Worker on :8787 (uses local D1 + R2)
-npm run dev                           # Vite on :5173, proxies /api to the Worker
+npm run dev:api                       # Worker on :8790, on the LIVE D1 + R2
+npm run dev                           # Vite on :5175, proxies /api to the Worker
 ```
 
-Open `http://localhost:5173` and create an account.
+Open `http://localhost:5175`. Local development always uses the live database and files
+(`"remote": true` in `wrangler.jsonc`), so edits made locally are real. Run both commands: the
+UI talks only to port 8790, and neither starts on another port if its own is taken.
 
 ## Deploy to Cloudflare
 

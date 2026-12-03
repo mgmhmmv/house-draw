@@ -1,3 +1,4 @@
+import { fitSolar, onOneSlope, roofSlopes } from './solarFit';
 import { moduleOf, PV_MODULE } from '../model/pvModule';
 import {
   BuildingProject,
@@ -348,6 +349,8 @@ export interface ComputedSolarPanel {
   rotY: number; // 3D yaw rotation (rad)
   rotZ: number; // 3D roll rotation (rad)
   rotationDeg: number; // 2D plan rotation (deg)
+  /** Width and depth are already the size seen from above on the slope. */
+  fitted?: boolean;
 }
 
 export interface ComputedSolarLayout {
@@ -541,6 +544,55 @@ export function computeSolarArrayLayout(project: BuildingProject): ComputedSolar
     maxX = Math.max(maxX, px + modW / 2);
     minY = Math.min(minY, py - modD / 2);
     maxY = Math.max(maxY, py + modD / 2);
+  }
+
+  // A panel may not hang over a hip, ridge or eave. Where the plain grid would (and nobody has placed
+  // the panels by hand), the array is fitted to the slopes instead.
+  const byHand = !!solar.offsetX || !!solar.offsetY || rotDeg !== 0 || Object.values(solar.panelOffsets ?? {}).some((o) => o.x || o.y);
+  const onFit = solar.offsetsOn === 'fit' && rotDeg === 0;
+  if ((!byHand || onFit) && solar.enabled && roofSlopes(project).length) {
+    const cosP = Math.cos((project.roof.pitchDeg * Math.PI) / 180);
+    const ok = !onFit && panels.every((p) => onOneSlope(project, { ...p, depth: p.depth * cosP }, 0.15));
+    const fit = ok ? [] : fitSolar(project);
+    if (fit.length) {
+      const eaveY = lastLevel ? lastLevel.elevation + lastLevel.floorToFloorHeight : 3.5;
+      const a = (project.roof.pitchDeg * Math.PI) / 180;
+      const slopes = roofSlopes(project);
+      const moved = fit.map((f, i) => {
+        const x = f.x + (solar.offsetX ?? 0) + (solar.panelOffsets?.[i]?.x ?? 0);
+        const y = f.y + (solar.offsetY ?? 0) + (solar.panelOffsets?.[i]?.y ?? 0);
+        if (Math.abs(x - f.x) < 1e-6 && Math.abs(y - f.y) < 1e-6) return f;
+        const on = (s: (typeof slopes)[number]) => {
+          const dx = x - s.o.x;
+          const dy = y - s.o.y;
+          const t = dx * s.up.x + dy * s.up.y;
+          return t >= 0 && t <= s.depth && Math.abs(dx * s.u.x + dy * s.u.y) <= s.halfAt(t) ? t : null;
+        };
+        const s = slopes.find((q) => on(q) !== null) ?? f.slope;
+        const t = (x - s.o.x) * s.up.x + (y - s.o.y) * s.up.y;
+        // On a slope facing another way the panel turns with it.
+        const turned = (s.u.x === 1) !== (f.slope.u.x === 1);
+        return { ...f, x, y, t, slope: s, width: turned ? f.depth : f.width, depth: turned ? f.width : f.depth };
+      });
+      const out: ComputedSolarPanel[] = moved.map((f, i) => ({
+        index: i,
+        x: Number(f.x.toFixed(3)),
+        y: Number(f.y.toFixed(3)),
+        z3d: eaveY + f.t * f.slope.tan + 0.14,
+        width: Number(f.width.toFixed(3)),
+        depth: Number(f.depth.toFixed(3)),
+        rotX: f.slope.side === 'south' ? a : f.slope.side === 'north' ? -a : 0,
+        rotY: 0,
+        rotZ: f.slope.side === 'east' ? -a : f.slope.side === 'west' ? a : 0,
+        rotationDeg: 0,
+        fitted: true,
+      }));
+      const x0 = Math.min(...out.map((p) => p.x - p.width / 2));
+      const x1 = Math.max(...out.map((p) => p.x + p.width / 2));
+      const y0 = Math.min(...out.map((p) => p.y - p.depth / 2));
+      const y1 = Math.max(...out.map((p) => p.y + p.depth / 2));
+      return { anchorX, anchorY, bounds: { minX: x0, minY: y0, maxX: x1, maxY: y1, width: x1 - x0, depth: y1 - y0, centerX: (x0 + x1) / 2, centerY: (y0 + y1) / 2 }, cols, rows, panels: out };
+    }
   }
 
   if (!Number.isFinite(minX)) {

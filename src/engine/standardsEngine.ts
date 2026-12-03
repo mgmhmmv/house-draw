@@ -1,6 +1,8 @@
 import { BuildingProject, Opening } from '../model/types';
 import { calculateBOQ } from './boqCalculator';
-import { levelBoundingBox, polygonArea, polygonPerimeter } from './geometry';
+import { checkProject } from './compliance';
+import { polygonArea, polygonPerimeter } from './geometry';
+import { structuralDesign } from './structure';
 import { computeElectricalSLD, computePlumbingRiser } from './mepEngine';
 
 export interface DoorScheduleRow {
@@ -244,76 +246,47 @@ export function computeEngineeringSchedules(project: BuildingProject): Engineeri
     });
   }
 
-  // Structural bay span estimation from StructuralGrid
-  const xCoords = project.grid.xAxes.map((a) => a.coord).sort((a, b) => a - b);
-  const yCoords = project.grid.yAxes.map((a) => a.coord).sort((a, b) => a - b);
-  let maxSpanM = 4.2;
-  for (let i = 1; i < xCoords.length; i++) maxSpanM = Math.max(maxSpanM, xCoords[i] - xCoords[i - 1]);
-  for (let i = 1; i < yCoords.length; i++) maxSpanM = Math.max(maxSpanM, yCoords[i] - yCoords[i - 1]);
-  maxSpanM = Number(Math.min(7.5, maxSpanM).toFixed(2));
-
-  const beams: BeamScheduleRow[] = [
-    {
-      mark: 'PB-1',
-      location: 'Ground Plinth & Tie Beams',
-      sizeMm: '230 × 350',
-      concreteGrade: 'C25/30',
-      topSteel: '2Ø12 + 1Ø12 B500B',
-      bottomSteel: '3Ø12 B500B',
-      stirrups: 'Ø8 @ 150 c/c',
-      maxSpanM,
-      spanDepthRatio: Number(((maxSpanM * 1000) / 310).toFixed(1)),
-      status: (maxSpanM * 1000) / 310 <= 20 ? 'PASS' : 'CHECK',
-    },
-    {
-      mark: 'FB-1',
-      location: 'Primary Floor / Roof Ring Beam',
-      sizeMm: '230 × 400',
-      concreteGrade: 'C25/30',
-      topSteel: '2Ø16 B500B',
-      bottomSteel: '3Ø16 B500B',
-      stirrups: 'Ø8 @ 125/175 c/c',
-      maxSpanM,
-      spanDepthRatio: Number(((maxSpanM * 1000) / 360).toFixed(1)),
-      status: (maxSpanM * 1000) / 360 <= 20 ? 'PASS' : 'CHECK',
-    },
-    {
-      mark: 'LB-1',
-      location: 'Door / Window Precast Lintels',
-      sizeMm: '230 × 200',
-      concreteGrade: 'C25/30',
-      topSteel: '2Ø10 B500B',
-      bottomSteel: '2Ø12 B500B',
-      stirrups: 'Ø8 @ 150 c/c',
-      maxSpanM: 2.4,
-      spanDepthRatio: 14.1,
-      status: 'PASS',
-    },
-  ];
-
-  // Column & Footing schedule
+  // Beams, columns and footings from the structural design (BS 8110, BS 8004).
+  const st = structuralDesign(project);
+  const types = new Map<string, BeamScheduleRow>();
+  for (const b of [...(st.raft ? st.raft.beams : st.groundBeams), ...st.beams.flat()]) {
+    const r = types.get(b.type);
+    const ratio = Number((b.span / Math.max(0.1, b.depth - 0.06)).toFixed(1));
+    if (r) {
+      if (b.span > r.maxSpanM) Object.assign(r, { maxSpanM: b.span, spanDepthRatio: ratio });
+      if (!b.ok) r.status = 'CHECK';
+      continue;
+    }
+    types.set(b.type, {
+      mark: b.type,
+      location: b.type.startsWith('FB') ? 'Foundation beam' : b.type.startsWith('GB') ? 'Ground beam' : b.type.startsWith('RB') ? 'Roof ring / roof beam' : 'Floor beam',
+      sizeMm: `${Math.round(b.width * 1000)} × ${Math.round(b.depth * 1000)}`,
+      concreteGrade: 'C32/40',
+      topSteel: b.top,
+      bottomSteel: b.bottom,
+      stirrups: b.links,
+      maxSpanM: b.span,
+      spanDepthRatio: ratio,
+      status: b.ok ? 'PASS' : 'CHECK',
+    });
+  }
+  const beams: BeamScheduleRow[] = [...types.values()];
+  const maxSpanM = Math.max(0, ...beams.map((b) => b.maxSpanM));
   const ground = project.levels[0];
-  const gBB = ground ? levelBoundingBox(ground) : { width: 12, depth: 10 };
-  const colsPerLevel = Math.max(1, ground?.columns.length ?? 8);
-  const tribArea = (gBB.width * gBB.depth) / colsPerLevel;
-
-  const columns: ColumnFootingScheduleRow[] = project.levels.flatMap((lvl) =>
-    lvl.columns.map((c) => {
-      const storiesAbove = project.levels.length - lvl.index;
-      const axialLoadKN = Math.round(tribArea * 11.5 * storiesAbove + 45);
-      return {
-        levelName: `L${lvl.index + 1}`,
-        colMark: c.label,
-        colSizeMm: `${Math.round(c.width * 1000)} × ${Math.round(c.depth * 1000)}`,
-        axialLoadKN,
-        mainBars: c.rebarSpec,
-        footingMark: `F-${c.label}`,
-        footingSizeMm: `${Math.round(c.footingSize * 1000)} × ${Math.round(c.footingSize * 1000)} × 350`,
-        pccBlindingMm: '100mm PCC 1:4:8',
-        bottomMesh: 'Ø12 @ 150 c/c B/W',
-      };
-    })
-  );
+  const columns: ColumnFootingScheduleRow[] = st.columns.map((c) => {
+    const f = st.footings.find((x) => x.columns.includes(c.label));
+    return {
+      levelName: `L${c.level + 1}`,
+      colMark: c.label,
+      colSizeMm: `${Math.round(Math.max(c.width, c.modelWidth) * 1000)} × ${Math.round(Math.max(c.depth, c.modelDepth) * 1000)}`,
+      axialLoadKN: Math.round(c.N),
+      mainBars: `${c.bars} + ${c.links}`,
+      footingMark: st.raft ? 'Raft' : f?.type ?? '',
+      footingSizeMm: st.raft ? `${Math.round(st.raft.thickness * 1000)} thick` : f ? `${Math.round(f.w * 1000)} × ${Math.round(f.d * 1000)} × ${Math.round(f.t * 1000)}` : '',
+      pccBlindingMm: '75 mm C16/20',
+      bottomMesh: st.raft ? `${st.raft.bottom} B/W` : f ? `${f.mesh} B/W` : '',
+    };
+  });
 
   // Bar Bending Schedule (BS 8666) scaled from BOQ steel demand
   const boq = calculateBOQ(project);
@@ -362,55 +335,23 @@ export function computeEngineeringSchedules(project: BuildingProject): Engineeri
 
   const sld = computeElectricalSLD(project);
   const plumb = computePlumbingRiser(project);
-  const effectiveMinCeil = minCeilingH === Infinity ? 3.0 : Number(minCeilingH.toFixed(2));
-  const maxBearingKPa = columns.length
-    ? Math.max(...columns.map((c) => Math.round(c.axialLoadKN / 1.44)))
-    : 85;
-  const smokeDetectors = project.levels.flatMap((l) => l.mepNodes).filter((n) => n.label === 'SD').length;
-
+  // The same checks as the Standards sheet, one line per group.
+  const all = checkProject(project);
+  const line = (group: string, discipline: string, code: string, requirement: string): ComplianceCheckItem => {
+    const g = all.filter((c) => c.group === group);
+    const bad = g.filter((c) => c.status !== 'pass');
+    return { code, discipline, requirement, actual: bad.length ? `${g.length - bad.length}/${g.length} met; ${bad.slice(0, 2).map((c) => `${c.item}: ${c.actual}`).join('; ')}` : `${g.length} checks met`, status: bad.length ? 'REVIEW' : 'PASS' };
+  };
   const complianceChecks: ComplianceCheckItem[] = [
-    {
-      code: 'IBC §1208.2 / §1208.3',
-      discipline: 'Architectural',
-      requirement: 'Min clear ceiling >= 2.30m; habitable rooms >= 6.5m²',
-      actual: `Min Ceiling ${effectiveMinCeil.toFixed(2)}m · ${rooms.filter((r) => r.compliance === 'PASS').length}/${Math.max(1, rooms.length)} rooms compliant`,
-      status: effectiveMinCeil >= 2.3 && rooms.every((r) => r.compliance === 'PASS') ? 'PASS' : 'REVIEW',
-    },
-    {
-      code: 'IBC §1205.2',
-      discipline: 'Architectural',
-      requirement: 'Natural daylight glazing ratio >= 8.0% of GFA',
-      actual: `${glazingToFloorPct}% (${totalWindowGlazingM2.toFixed(1)} m² glazing / ${Math.max(1, totalFloorAreaM2).toFixed(1)} m² GFA)`,
-      status: glazingToFloorPct >= 8.0 ? 'PASS' : 'REVIEW',
-    },
-    {
-      code: 'Eurocode 2 §7.4 / ACI 318',
-      discipline: 'Structural',
-      requirement: 'RC Beam/Slab L/d <= 20; Footing soil bearing <= 150 kN/m²',
-      actual: `Max L/d = ${beams[0].spanDepthRatio} · Max SBC = ${maxBearingKPa} kN/m²`,
-      status: beams[0].spanDepthRatio <= 20 && maxBearingKPa <= 150 ? 'PASS' : 'REVIEW',
-    },
-    {
-      code: 'IEC 60364 / BS 7671',
-      discipline: 'Electrical',
-      requirement: 'Voltage drop <= 3% (light) / <= 5% (power) & 30mA RCD',
-      actual: `Max ΔV = ${sld.maxVoltageDropPct}% · 30mA RCCB + ${sld.spdSpec}`,
-      status: sld.maxVoltageDropPct <= 4.5 ? 'PASS' : 'REVIEW',
-    },
-    {
-      code: 'IPC §704 / BS EN 12056',
-      discipline: 'Plumbing & Storm',
-      requirement: 'Pipe velocity <= 2.4 m/s, 1:60 drain slope & RWP sizing',
-      actual: `v = ${plumb.designVelocityMps} m/s · ${plumb.rainwaterDownpipesCount}×Ø100 RWP (${plumb.stormwaterRunoffLps} L/s)`,
-      status: plumb.designVelocityMps <= 2.4 ? 'PASS' : 'REVIEW',
-    },
-    {
-      code: 'ASHRAE 62.2 / NFPA 72',
-      discipline: 'HVAC & Fire',
-      requirement: 'Wet-room mechanical extract + Interlinked Smoke Detection',
-      actual: `${Math.max(1, project.levels.length)}×50 L/s EF · ${Math.max(1, smokeDetectors)}× Optical SD Units`,
-      status: 'PASS',
-    },
+    line('Doors', 'Architectural', 'AD K / AD M', 'Door handing, stair landings, clear widths'),
+    ...(all.some((c) => c.group === 'Stairs') ? [line('Stairs', 'Architectural', 'BS 5395-1 / AD K', 'Rise, going, pitch, width')] : []),
+    line('Rooms', 'Architectural', 'NDSS / AD M', 'Room sizes, halls, access'),
+    line('Light & air', 'Architectural', 'BS 8206-2 / AD F', 'Glazing and openable area'),
+    line('Safety', 'Architectural', 'BS 6180 / AD B / AD K', 'Guarding, escape, safety glazing, alarms'),
+    line('Wind & rain', 'Structural & Storm', 'BS 6399-2 / BS EN 12056-3', 'Site wind and rain, drainage, exposure'),
+    line('Structure', 'Structural', 'BS 8110 / BS 8004', 'Frame and foundations'),
+    { code: 'BS 7671', discipline: 'Electrical', requirement: 'Voltage drop <= 3% (light) / <= 5% (power) & 30mA RCD', actual: `Max ΔV = ${sld.maxVoltageDropPct}% · 30mA RCCB + ${sld.spdSpec}`, status: sld.maxVoltageDropPct <= 4.5 ? 'PASS' : 'REVIEW' },
+    { code: 'BS EN 806 / BS EN 12056-2', discipline: 'Plumbing', requirement: 'Pipe velocity <= 2.4 m/s, 1:60 drain slope', actual: `v = ${plumb.designVelocityMps} m/s`, status: plumb.designVelocityMps <= 2.4 ? 'PASS' : 'REVIEW' },
   ];
 
   return {

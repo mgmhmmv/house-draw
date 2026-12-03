@@ -7,6 +7,7 @@
  * Layouts are checked here (rooms inside the plot, no overlaps, no gaps, reachable rooms) and
  * sent back once with the problems if they fail.
  */
+import { attachedProblems, layoutProblems, wantsAttachedBaths } from '../shared/standards';
 import { Env, HttpError, json, readJson } from './http';
 
 const MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5-5'];
@@ -23,8 +24,10 @@ When you have the minimum, call design_house. Design rules:
 - Plan coordinates in metres: x east, y south, origin at the north-west corner of the building. Every room is an axis-aligned rectangle {x, y, w, d}; w along x, d along y. Use 0.05 m precision (prefer 0.1).
 - On each floor, rooms tile the footprint exactly: no overlaps, no gaps; together they form one solid outline (usually a rectangle or L). Upper floors sit within the ground floor outline.
 - The building fits the plot with at least 1 m front (south) and rear setbacks and 0.6 m side setbacks where the plot allows (narrow plots: sides may be 0).
-- Every room shares at least 1.0 m of wall with a circulation space (hallway, living, dining, or porch) or with the room it belongs to (en-suite bathroom to its bedroom), so it can have a door. The entrance is through a porch, hallway or living room on the south side.
-- Minimum sizes: bedroom 3.0 × 3.0 (master 3.6 × 3.6), bathroom 1.6 × 2.2, kitchen 2.4 × 3.0, living 3.6 × 4.2, hallway width 1.1, stair 2.4 × 4.0.
+- Every room shares at least 1.0 m of wall with a circulation space (hallway, living, dining, or porch) or with the room it belongs to (en-suite bathroom to its bedroom), so it can have a door.
+- ATTACHED BATHROOMS: set "attached_to" on EVERY bathroom: the exact name of its bedroom when it is attached (en-suite), or "" when it is a common bathroom. An attached bathroom is entered only from inside its bedroom and must share at least 1.0 m of wall with it; it needs no wall to a hall. When the user asks for attached bathrooms for every room, set attached_baths "all": every bedroom on every floor has its own bathroom beside it, never shared, never entered from a hall, living or dining room; add a separate small common WC on the ground floor for visitors when there is space. Otherwise set "some" or "none". The entrance is through a porch, hallway or living room on the south side.
+- Minimum sizes: bedroom 3.0 × 3.0 (master 3.6 × 3.6), bathroom 1.6 × 2.2, kitchen 2.4 × 3.0, living 3.6 × 4.2, hallway width 1.2, stair 2.4 × 4.0 (U-shape). Bedroom 2 and up at least 8.1 m².
+- You decide the layout only: rooms, adjacency, orientation. The app's British Standards engine then sets doors (position, hinge and swing), windows, stairs, structure, foundations, wind and rain design; do not describe those as your own decisions.
 - Multi-storey: one room named "Stair" (category hallway) with the SAME rectangle on every floor it serves, plus circulation on each floor connecting to it.
 - Maldivian practice: a front verandah (fenda / porch) is common; a prayer room, a separate laundry/wash area, a store, and bathrooms for every bedroom or close to them are valued; cross ventilation and shade matter; kitchens often open to a back yard.
 - Name rooms plainly (Master Bedroom, Bedroom 2, Bath 1, Kitchen, Living, Dining, Hall, Porch, Stair, Laundry, Prayer, Store).
@@ -33,7 +36,7 @@ When you have the minimum, call design_house. Design rules:
 - Street / front: the street side is south (y increases to the south) unless the user says otherwise; the building's entrance and the plot gate face the street.
 - A patio / sit-out is an outdoor room (category porch) beside the house, under the main roof only if it is inside the footprint.
 SITE (fill "site"): if the user mentions a boundary / compound wall, gate, fence or plot edge, set boundary_wall true (height 1.8 m unless told). The gate is on the street side: give its centre (m from the plot's west corner for N/S sides), clear width (sliding or double-swing vehicle gate 3.0-3.6 m; just a pedestrian gate 1.0 m), a pedestrian door beside it (pedestrian_width 0.9, or 0 if not wanted), and canopy "gable" for a split / two-slope roof over the entrance ("flat" or "none" otherwise). meter_at_gate true when the electricity meter goes on the boundary wall or at the gate. Keep at least 1.5 m between the gate and the house for the entrance path.
-SERVICES (fill "services"): ac_rooms = exact names of rooms that get a split AC (when the user says "all rooms except X", list every other habitable room; bedrooms always unless excluded); solar true/false; mdb_room and inverter_room = the exact name of an inside room with an outside wall and good ventilation (a store, laundry or utility; add a small "Store" or "Utility" room for them if needed).
+SERVICES (fill "services"): rainwater runs direct to the garden; never add or mention a rainwater tank unless the user asks for one (then rainwater_tank_litres); ac_rooms = exact names of rooms that get a split AC (when the user says "all rooms except X", list every other habitable room; bedrooms always unless excluded); solar true/false; mdb_room and inverter_room = the exact name of an inside room with an outside wall and good ventilation (a store, laundry or utility; add a small "Store" or "Utility" room for them if needed).
 FINISHES (fill "finishes"): floor_tile {size_mm, colour, hex} from the brief (2×2 ft = 600 mm; light grey ≈ #D9D9D6); wet_area_tile only if different. Choose good, durable finishes when the user leaves it to you, and say so in assumptions.
 Always reply by calling exactly one tool (ask_clarification or design_house), never with plain text.
 Reasoning: in "reasoning", explain briefly what you understood, what you assumed, and the key layout decisions (zoning, orientation, circulation, ventilation). Keep it under 120 words.`;
@@ -96,6 +99,7 @@ const TOOLS = [
                     y: { type: 'number' },
                     w: { type: 'number' },
                     d: { type: 'number' },
+                    attached_to: { type: 'string', description: 'Bathrooms only: exact name of the bedroom it is attached to, or "" for a common bathroom.' },
                   },
                   required: ['name', 'category', 'x', 'y', 'w', 'd'],
                 },
@@ -105,6 +109,7 @@ const TOOLS = [
           },
         },
         roof: { type: 'object', properties: { type: { type: 'string', enum: ['hip', 'gable', 'shed', 'flat'] }, pitchDeg: { type: 'number' } }, required: ['type', 'pitchDeg'] },
+        attached_baths: { type: 'string', enum: ['all', 'some', 'none'], description: '"all" when the user wants a bathroom attached to every bedroom.' },
         assumptions: { type: 'array', items: { type: 'string' } },
         site: {
           type: 'object',
@@ -130,6 +135,7 @@ const TOOLS = [
           properties: {
             ac_rooms: { type: 'array', items: { type: 'string' } },
             solar: { type: 'boolean' },
+            rainwater_tank_litres: { type: 'number', description: 'Only when the user asks for a rainwater tank. Otherwise leave out: rainwater runs to the garden.' },
             mdb_room: { type: 'string' },
             inverter_room: { type: 'string' },
           },
@@ -142,7 +148,7 @@ const TOOLS = [
           },
         },
       },
-      required: ['reasoning', 'name', 'summary', 'plot', 'offset', 'floors', 'roof'],
+      required: ['reasoning', 'name', 'summary', 'plot', 'offset', 'floors', 'roof', 'attached_baths'],
     },
   },
 ];
@@ -156,6 +162,7 @@ interface RoomIn {
   d: number;
 }
 interface DesignIn {
+  attached_baths?: string;
   plot: { width: number; depth: number };
   offset: { x: number; y: number };
   floors: { name: string; rooms: RoomIn[] }[];
@@ -225,7 +232,10 @@ export function checkDesign(d: DesignIn): string[] {
     }
     rooms.forEach((r, i) => !seen.has(i) && out.push(`${f.name}: "${r.name}" cannot be reached (no 0.9 m shared wall with a hall, living, dining or a room connected to them).`));
   });
-  return out.slice(0, 12);
+  if (d.attached_baths === 'all') out.unshift(...attachedProblems(d.floors));
+  // The same room, hall and stair limits the built design is checked against.
+  out.push(...layoutProblems(d.floors));
+  return out.slice(0, 14);
 }
 
 type Msg = { role: 'user' | 'assistant'; content: string };
@@ -276,13 +286,16 @@ export async function handleAiProject(env: Env, req: Request): Promise<Response>
     else messages.push({ role: t.role, content });
   }
 
+  // What the user asked for holds whatever the model says about it.
+  const everyBath = wantsAttachedBaths(turns.filter((t) => t.role === 'user').map((t) => t.content).join('. ') + `. ${known}`);
   let res = await callClaude(env, messages);
   if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status >= 500 ? 502 : res.status });
-  // One round of self-correction if the layout does not hold together.
-  for (let attempt = 0; attempt < 2 && res.ok && res.call?.name === 'design_house'; attempt++) {
+  // Two rounds of self-correction if the layout does not hold together.
+  for (let attempt = 0; attempt < 3 && res.ok && res.call?.name === 'design_house'; attempt++) {
+    if (everyBath && res.call.input) res.call.input.attached_baths = 'all';
     const problems = checkDesign(res.call.input as unknown as DesignIn);
     if (!problems.length) break;
-    if (attempt === 1) {
+    if (attempt === 2) {
       return json({ ok: true, kind: 'design', design: res.call.input, warnings: problems, modelUsed: res.model });
     }
     const retry: Msg[] = [

@@ -109,7 +109,7 @@ const label = (x: number, y: number, s: string) => t(x, y, s.toUpperCase(), 1.75
 const hline = (y: number, x0 = SX, x1 = PAPER.w - M) => `<line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="${INK}" stroke-width="0.35"/>`;
 
 /** Scales a sheet can be printed at. */
-const SCALES = [20, 25, 50, 75, 100, 125, 150, 200, 250, 500, 1000];
+export const SCALES = [20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 110, 120, 125, 130, 140, 150, 160, 175, 200, 225, 250, 300, 400, 500, 750, 1000];
 
 export function chooseScale(widthM: number, heightM: number, areaW: number, areaH: number) {
   const need = Math.max((widthM * 1000) / areaW, (heightM * 1000) / areaH);
@@ -120,14 +120,7 @@ export function chooseScale(widthM: number, heightM: number, areaW: number, area
 export const DRAWING_AREA = { x: M + 4, y: M + HEAD + 4, w: SX - M - 8, h: PAPER.h - 2 * M - HEAD - FOOT - 8 };
 
 const KEY_ROW = 4.4;
-const KEY_W = 74;
-const keyLines = (e: LegendEntry) => wrap(e.label, 44).length;
-/** Size of the legend box for these entries (mm), or null if there are none. */
-export function keySize(entries: LegendEntry[]) {
-  if (!entries.length) return null;
-  const rows = entries.reduce((n, e) => n + Math.max(1, keyLines(e) * 0.72), 0);
-  return { w: KEY_W, h: 8 + rows * KEY_ROW + 1.5 };
-}
+const KEY_CHARS = 42;
 
 export interface Placement {
   scale: number;
@@ -136,72 +129,48 @@ export interface Placement {
   /** Translation that puts the drawing (in metres) on the sheet. */
   x0: number;
   y0: number;
-  key: { x: number; y: number; w: number; h: number } | null;
 }
 
-/**
- * Place a drawing (extent in metres) at a true scale with its legend beside it, never over it:
- * centred with the key in a free corner, or shifted aside to make room, or the next scale down.
- */
-export function placeDrawing(e: { minX: number; minY: number; maxX: number; maxY: number }, entries: LegendEntry[], minScale = 1): Placement {
+/** Place a drawing (extent in metres) at the largest true scale that fits the sheet, centred. */
+export function placeDrawing(e: { minX: number; minY: number; maxX: number; maxY: number }, minScale = 1): Placement {
   const A = DRAWING_AREA;
-  const k = keySize(entries);
   const W = e.maxX - e.minX;
   const H = e.maxY - e.minY;
-  const gap = 5;
-  for (const scale of SCALES) {
-    if (scale < minScale) continue;
-    const m = 1000 / scale;
-    const dw = W * m;
-    const dh = H * m;
-    if (dw > A.w || dh > A.h) continue;
-    const at = (x: number, y: number, key: Placement['key']): Placement => ({ scale, m, x0: x - e.minX * m, y0: y - e.minY * m, key });
-    const cx = A.x + (A.w - dw) / 2;
-    const cy = A.y + (A.h - dh) / 2;
-    if (!k) return at(cx, cy, null);
-    if (k.h > A.h) continue;
-    // Centred, key in a corner clear of the drawing.
-    const corners = [
-      { x: A.x + A.w - k.w, y: A.y + A.h - k.h },
-      { x: A.x + A.w - k.w, y: A.y },
-      { x: A.x, y: A.y + A.h - k.h },
-      { x: A.x, y: A.y },
-    ];
-    const clear = (c: { x: number; y: number }, x: number, y: number) => c.x >= x + dw + gap || c.x + k.w <= x - gap || c.y >= y + dh + gap || c.y + k.h <= y - gap;
-    const free = corners.find((c) => clear(c, cx, cy));
-    if (free) return at(cx, cy, { ...free, ...k });
-    // Drawing to the left, key on the right.
-    if (A.w - dw >= k.w + gap) return at(A.x + (A.w - k.w - gap - dw) / 2, cy, { x: A.x + A.w - k.w, y: A.y + A.h - k.h, ...k });
-    // Drawing above, key below.
-    if (A.h - dh >= k.h + gap) return at(cx, A.y + (A.h - k.h - gap - dh) / 2, { x: A.x + A.w - k.w, y: A.y + A.h - k.h, ...k });
+  const scale = SCALES.find((s) => s >= minScale && (W * 1000) / s <= A.w && (H * 1000) / s <= A.h);
+  if (!scale) {
+    const s = SCALES[SCALES.length - 1];
+    return { scale: s, m: 1000 / s, x0: A.x - (e.minX * 1000) / s, y0: A.y - (e.minY * 1000) / s };
   }
-  const scale = SCALES[SCALES.length - 1];
-  return { scale, m: 1000 / scale, x0: A.x - e.minX * (1000 / scale), y0: A.y - e.minY * (1000 / scale), key: null };
+  const m = 1000 / scale;
+  return { scale, m, x0: A.x + (A.w - W * m) / 2 - e.minX * m, y0: A.y + (A.h - H * m) / 2 - e.minY * m };
 }
 
-/** The legend box: every symbol on the sheet and what it refers to. */
-export function drawKey(entries: LegendEntry[], box: { x: number; y: number; w: number; h: number }) {
-  const parts: string[] = [];
-  parts.push(`<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="#fff" stroke="${INK}" stroke-width="0.3"/>`);
-  parts.push(`<rect x="${box.x}" y="${box.y}" width="${box.w}" height="6" fill="#F1F2F4" stroke="${INK}" stroke-width="0.3"/>`);
-  parts.push(t(box.x + 3, box.y + 4.1, 'LEGEND & REFERENCES', 2.1, { w: 700, ls: 0.2 }));
-  let y = box.y + 8;
-  for (const e of entries) {
-    const lines = wrap(e.label, 44);
-    const h = Math.max(1, lines.length * 0.72) * KEY_ROW;
-    const cy = y + h / 2;
-    parts.push(legendSymbol(e, box.x + 3, cy));
-    lines.forEach((ln, i) => parts.push(t(box.x + 17, cy + 0.7 - ((lines.length - 1) * 3.1) / 2 + i * 3.1, ln, 2.0, { c: INK2 })));
-    y += h;
+/** The legend in the sidebar, between the design stage and the reference grid: every symbol and what it means. */
+function drawKey(entries: LegendEntry[], x: number, y: number, h: number) {
+  const rows = entries.map((e) => {
+    const lines = wrap(e.label, KEY_CHARS);
+    return { e, lines, h: Math.max(1, lines.length * 0.72) * KEY_ROW };
+  });
+  const total = rows.reduce((n, r) => n + r.h, 0);
+  // A long legend is set a little smaller; text never below about 1.4 mm.
+  const room = h - 8;
+  const k = Math.min(1, room / total);
+  const parts: string[] = [label(x, y + 4, 'Legend')];
+  let cy = 0;
+  for (const r of rows) {
+    const mid = cy + r.h / 2;
+    parts.push(legendSymbol(r.e, 0, mid));
+    r.lines.forEach((ln, i) => parts.push(t(15, mid + 0.7 - ((r.lines.length - 1) * 3.1) / 2 + i * 3.1, ln, 2.0, { c: INK2 })));
+    cy += r.h;
   }
-  return parts.join('');
+  return `${parts[0]}<g transform="translate(${x} ${(y + 6.2).toFixed(2)}) scale(${k.toFixed(4)})">${parts.slice(1).join('')}</g>`;
 }
 
 /**
  * Compose one A3 sheet as an SVG document (mm units). With no content, `opts.scale` still sets
  * the scale bar and title block (the live paper view draws the drawing itself).
  */
-export function composeSheet(content: SheetContent | null, info: SheetInfo, opts: { scale?: number; footerBar?: boolean; key?: Placement['key'] } = {}): { svg: string; scale: number | null } {
+export function composeSheet(content: SheetContent | null, info: SheetInfo, opts: { scale?: number; footerBar?: boolean; asShown?: boolean } = {}): { svg: string; scale: number | null } {
   const parts: string[] = [];
   const area = DRAWING_AREA;
 
@@ -218,7 +187,6 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
 
   // The drawing.
   let scale: number | null = opts.scale ?? null;
-  let key = opts.key ?? null;
   if (content) {
     const [vx, vy, vw, vh] = content.vb;
     let w = area.w;
@@ -226,38 +194,22 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
     let x: number;
     let y: number;
     if (content.metres) {
-      const pl = placeDrawing({ minX: vx, minY: vy, maxX: vx + vw, maxY: vy + vh }, info.legend);
+      const pl = placeDrawing({ minX: vx, minY: vy, maxX: vx + vw, maxY: vy + vh });
       scale = pl.scale;
       w = vw * pl.m;
       h = vh * pl.m;
       x = pl.x0 + vx * pl.m;
       y = pl.y0 + vy * pl.m;
-      key = pl.key;
     } else {
-      // Diagrams fit the area beside the key.
-      const ks = keySize(info.legend);
-      const aw = ks ? area.w - ks.w - 5 : area.w;
-      const k = Math.min(aw / vw, area.h / vh);
+      const k = Math.min(area.w / vw, area.h / vh);
       w = vw * k;
       h = vh * k;
-      x = area.x + (aw - w) / 2;
+      x = area.x + (area.w - w) / 2;
       y = area.y + (area.h - h) / 2;
-      if (ks) key = { x: area.x + area.w - ks.w, y: area.y + area.h - ks.h, ...ks };
     }
     parts.push(
       `<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="${vx} ${vy} ${vw} ${vh}" overflow="visible" preserveAspectRatio="xMidYMid meet">${content.fixedStrokes ? '<style>.as-w * { vector-effect: non-scaling-stroke; }</style>' : ''}${content.defs ? `<defs>${content.defs}</defs>` : ''}<g class="as-w">${content.inner}</g></svg>`
     );
-  }
-
-  if (key) parts.push(drawKey(info.legend, key));
-
-  // North arrow (plans).
-  if (info.north) {
-    const cx = SX - 14;
-    const cy = M + HEAD + 13;
-    parts.push(`<circle cx="${cx}" cy="${cy}" r="6.5" fill="#fff" stroke="${INK}" stroke-width="0.35"/>`);
-    parts.push(`<path d="M ${cx} ${cy - 5.2} L ${cx + 2.3} ${cy + 3.6} L ${cx} ${cy + 2.2} L ${cx - 2.3} ${cy + 3.6} Z" fill="${INK}"/>`);
-    parts.push(t(cx, cy - 7.6, 'N', 2.8, { w: 700, a: 'middle' }));
   }
 
   // Footer: scale bar + legend.
@@ -276,7 +228,7 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
     parts.push(t(fx + len + 4, fy + 0.4, `Scale 1:${scale} at ${PAPER.name}`, 2.3, { w: 600 }));
     fx += len + 36;
   } else {
-    parts.push(t(fx, fy + 0.4, 'Not to scale', 2.3, { w: 600 }));
+    parts.push(t(fx, fy + 0.4, opts.asShown ? 'Scales as shown' : 'Not to scale', 2.3, { w: 600 }));
     fx += 26;
   }
   parts.push(t(fx, fy + 0.4, 'Dimensions in millimetres · levels in metres above natural ground · do not scale; use figured dimensions', 2.0, { c: INK2 }));
@@ -360,7 +312,7 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
   y += 4;
   parts.push(label(L, y, 'Title'));
   y += 5.2;
-  parts.push(t(L, y, info.title.toUpperCase(), 4.4, { w: 700 }));
+  parts.push(t(L, y, info.title.toUpperCase(), Math.min(4.4, 100 / Math.max(1, info.title.length)), { w: 700 }));
   if (info.subtitle) {
     y += 3.2;
     parts.push(t(L, y, info.subtitle, 2.2, { c: INK2 }));
@@ -377,6 +329,14 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
     parts.push(`<circle cx="${L + 1.1}" cy="${y - 0.75}" r="1" fill="${on ? INK : '#fff'}" stroke="${INK}" stroke-width="0.25"/>`);
     parts.push(t(L + 3.2, y, s.label, 2.0, { w: on ? 700 : 400, c: on ? INK : INK2 }));
   }
+  // North arrow (plans), beside the stages.
+  if (info.north) {
+    const cx = R - 8;
+    const cy = y - 5;
+    parts.push(`<circle cx="${cx}" cy="${cy}" r="5" fill="#fff" stroke="${INK}" stroke-width="0.35"/>`);
+    parts.push(`<path d="M ${cx} ${cy - 4} L ${cx + 1.8} ${cy + 2.8} L ${cx} ${cy + 1.7} L ${cx - 1.8} ${cy + 2.8} Z" fill="${INK}"/>`);
+    parts.push(t(cx, cy - 5.8, 'N', 2.2, { w: 700, a: 'middle' }));
+  }
   y += 2.6;
   parts.push(hline(y));
 
@@ -387,6 +347,7 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
   const numberH = 13;
   const cellH = 7.2;
   const gridTop = bottom - statusH - numberH - cellH * 3;
+  if (info.legend.length && gridTop - y > 24) parts.push(drawKey(info.legend, L, y, gridTop - y));
   // Fill any slack above the grid (sidebar grows with long notes; it never overlaps).
   const gy = Math.max(gridTop, y);
   const cw = (PAPER.w - M - SX) / 3;
@@ -397,7 +358,7 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
     ['Project ref', info.projectRef || '—'],
     ['Quotation', info.quotation || '—'],
     ['Sheet size', PAPER.name],
-    ['Scale', scale ? `1:${scale}` : 'NTS'],
+    ['Scale', scale ? `1:${scale}` : opts.asShown ? 'As shown' : 'NTS'],
     ['Sheet', info.sheetOf || '—'],
     ['Discipline', info.discipline],
   ];

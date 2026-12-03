@@ -5,6 +5,7 @@
  * text sizes are paper sizes at 1:100, kept readable on screen through `k`.
  */
 import { useMemo } from 'react';
+import { wrap } from '../../../export/sheet';
 import type { BuildingProject, FloorLevel } from '../../../model/types';
 import { buildFrame } from '../model3d/faces';
 import { roofFraming } from '../model3d/framing';
@@ -22,7 +23,7 @@ const lvl = (z: number) => `${z > 0.0005 ? '+' : z < -0.0005 ? '' : '±'}${z.toF
 
 /* ── Roof plan ─────────────────────────────────────────────────────── */
 
-export function RoofPlan({ model, k }: { model: BuildingProject; k: number }) {
+export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingProject; k: number; movable?: boolean; active?: number | 'array' | null; bad?: Map<number, string> }) {
   const frame = useMemo(() => buildFrame(model), [model]);
   const framing = useMemo(() => roofFraming(model), [model]);
   const top = model.levels[model.levels.length - 1];
@@ -106,8 +107,8 @@ export function RoofPlan({ model, k }: { model: BuildingProject; k: number }) {
 
       {/* Solar panels */}
       {solar.map((f, i) => (
-        <g key={i}>
-          <polygon points={pts(f.pts)} fill="#DCE4F0" stroke="#3D5A80" strokeWidth={WEIGHT.light} vectorEffect={NS} />
+        <g key={f.panel ?? i} data-panel={movable ? f.panel : undefined} data-grab={movable ? '' : undefined} style={movable ? { cursor: 'move' } : undefined}>
+          <polygon points={pts(f.pts)} fill={(active === 'array' || active === f.panel) && f.panel !== undefined ? (bad?.has(f.panel) ? '#F6D5D0' : '#BFD0EA') : '#DCE4F0'} stroke={f.panel !== undefined && (active === 'array' || active === f.panel) && bad?.has(f.panel) ? '#B42318' : '#3D5A80'} strokeWidth={WEIGHT.light} vectorEffect={NS} />
           {(f.lines ?? []).map(([a, c], j) => (
             <line key={j} x1={a.x} y1={a.y} x2={c.x} y2={c.y} stroke="#3D5A80" strokeWidth={WEIGHT.hair * 0.6} vectorEffect={NS} opacity={0.6} />
           ))}
@@ -150,6 +151,10 @@ export function RoofPlan({ model, k }: { model: BuildingProject; k: number }) {
               </text>
             </g>
           ))}
+          {frame.drainage.garden &&
+            frame.drainage.downpipes.map((d, i) => (
+              <rect key={`sb${i}`} x={d.wall.x + d.out.x * 0.35 - (d.out.x ? 0.3 : 0.2)} y={d.wall.y + d.out.y * 0.35 - (d.out.x ? 0.2 : 0.3)} width={d.out.x ? 0.6 : 0.4} height={d.out.x ? 0.4 : 0.6} fill="none" stroke={INK_2} strokeWidth={WEIGHT.hair} strokeDasharray="3 2" vectorEffect={NS} />
+            ))}
           {frame.drainage.collection && (
             <g>
               <circle cx={frame.drainage.collection.x} cy={frame.drainage.collection.y} r={frame.drainage.collection.radius} fill="none" stroke={INK_2} strokeWidth={WEIGHT.light} strokeDasharray="4 2" vectorEffect={NS} />
@@ -393,7 +398,7 @@ export function sewerLayout(model: BuildingProject, level: FloorLevel): SewerLay
   };
 }
 
-export function SewagePlan({ layout, k }: { layout: SewerLayout; k: number }) {
+export function SewagePlan({ layout, k, site }: { layout: SewerLayout; k: number; site?: { minX: number; minY: number; maxX: number; maxY: number } | null }) {
   const fs = (size: number, px: number) => Math.max(size, px / k);
   const tSmall = fs(0.15, 9);
   const tNote = fs(0.18, 10.5);
@@ -420,7 +425,8 @@ export function SewagePlan({ layout, k }: { layout: SewerLayout; k: number }) {
       {L.stacks.map((s, i) => (
         <g key={i} transform={`translate(${s.at.x} ${s.at.y})`}>
           <circle r={0.1} fill={c} />
-          <text x={0.2} y={tSmall * 0.35} fontSize={tSmall} fill={INK_2} fontWeight={600}>
+          {/* On the west wall the note runs up outside the wall, clear of the rooms. */}
+          <text x={s.at.x < L.bounds.minX + 2 ? 0 : 0.2} y={s.at.x < L.bounds.minX + 2 ? -0.2 : tSmall * 0.35} transform={s.at.x < L.bounds.minX + 2 ? 'rotate(-90)' : undefined} textAnchor={s.at.x < L.bounds.minX + 2 ? 'middle' : 'start'} fontSize={tSmall} fill={INK_2} fontWeight={600}>
             SVP Ø110 DOWN TO IC
           </text>
         </g>
@@ -479,11 +485,14 @@ export function SewagePlan({ layout, k }: { layout: SewerLayout; k: number }) {
           'SOIL Ø110 uPVC CLASS-B, WASTE Ø50 uPVC, LAID TO 1:60 MIN. FALL',
           'INSPECTION CHAMBERS AT EVERY CHANGE OF DIRECTION; IL = INVERT LEVEL (m) BELOW GROUND',
           'SEPTIC TANK AND SOAKAWAY POSITIONS INDICATIVE: SET OUT ON SITE TO COUNCIL REQUIREMENTS',
-        ].map((t, i) => (
-          <text key={i} x={L.bounds.minX + 1} y={L.bounds.maxY - 1.4 + i * tNote * 1.5}>
-            {t}
-          </text>
-        ))}
+        ]
+          // With a plot, the notes stand beside it, where the sheet has room; otherwise under the plan.
+          .flatMap((t, i) => (site ? [...(i ? [''] : []), ...wrap(t, 30)] : [t]))
+          .map((t, i) => (
+            <text key={i} x={site ? Math.max(L.bounds.maxX, site.maxX) + 0.2 : L.bounds.minX + 1} y={site ? site.minY + 2 + i * tNote * 1.5 : L.bounds.maxY - 1.4 + i * tNote * 1.5}>
+              {t}
+            </text>
+          ))}
       </g>
     </g>
   );
@@ -492,7 +501,7 @@ export function SewagePlan({ layout, k }: { layout: SewerLayout; k: number }) {
 
 /* ── Site: plot line, boundary wall, gates, entrance canopy, meter ─── */
 
-export function SitePlan({ model, k }: { model: BuildingProject; k: number }) {
+export function SitePlan({ model, k, meter = true }: { model: BuildingProject; k: number; meter?: boolean }) {
   const sl = useMemo(() => siteLayout(model), [model]);
   const fs = (size: number, px: number) => Math.max(size, px / k);
   const t = sl.thickness;
@@ -586,14 +595,11 @@ export function SitePlan({ model, k }: { model: BuildingProject; k: number }) {
           </g>
         );
       })}
-      {sl.meter && (
+      {sl.meter && meter && (
         <g transform={`translate(${sl.meter.at.x + sl.meter.out.x * (t / 2 + 0.15)} ${sl.meter.at.y + sl.meter.out.y * (t / 2 + 0.15)})`}>
           <rect x={-0.21} y={-0.12} width={0.42} height={0.24} fill="#fff" stroke={MEP_COLOR.power} strokeWidth={1.2} vectorEffect={NS} />
           <text y={0.06} fontSize={0.16} fontWeight={700} fill={MEP_COLOR.power} textAnchor="middle">
             M
-          </text>
-          <text y={-0.28} fontSize={fs(0.14, 8.5)} fill={INK_2} textAnchor="middle">
-            UTILITY METER
           </text>
         </g>
       )}

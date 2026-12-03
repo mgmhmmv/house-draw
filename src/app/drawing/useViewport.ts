@@ -146,7 +146,7 @@ export function useViewport(
       if (touches.size === 2) {
         last = gesture();
         one = null;
-      } else if (touches.size === 1 && oneFingerPan) one = { x: e.clientX, y: e.clientY };
+      } else if (touches.size === 1 && oneFingerPan && !(e.target as Element | null)?.closest?.('[data-grab]')) one = { x: e.clientX, y: e.clientY };
     };
     const onPointerMove = (e: PointerEvent) => {
       if (!touches.has(e.pointerId)) return;

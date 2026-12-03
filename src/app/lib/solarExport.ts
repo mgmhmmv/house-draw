@@ -151,9 +151,9 @@ export function solarExport(model: BuildingProject, meta: { projectId: string; p
         kind: o.kind,
         t: Math.round(o.offset * 100000) / 100000,
         widthM: mm(o.width),
-        // As drawn on the plan: a leaf hangs on the opening's start jamb and opens to the wall's
+        // As drawn on the plan: a leaf hangs on the jamb given and opens to the wall's
         // right (looking from its start to its end, y south) when swingDirection ≥ 0.
-        hinge: 'start' as const,
+        hinge: (o.hinge ?? 'start') as 'start' | 'end',
         swing: (o.swingDirection >= 0 ? 'right' : 'left') as 'left' | 'right',
       }));
     const rooms = l.rooms.map((rm) => ({ name: rm.name, polygon: rm.polygon.map((p) => [mm(p.x), mm(p.y)] as [number, number]) }));

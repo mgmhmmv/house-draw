@@ -59,7 +59,36 @@ async function call(c: Conn, method: string, path: string, body?: string, query 
 // Only these IslePOS routes are reachable through the proxy.
 const ALLOWED = /^\/(products|customers(\/[\w-]+)?|quotes(\/[\w-]+(\/(issue|accept|reject|cancel|convert))?)?|invoices(\/[\w-]+(\/(issue|cancel))?)?)$/;
 
+const LIVE = 'https://draw.picadgroup.com';
+
+/**
+ * On a developer's computer IslePOS is the live site's: the call goes through it, with the same
+ * session (one database), so there is one connection and the key stays where it can be read.
+ * APP_ORIGIN is on localhost only there (see auth.ts).
+ */
+async function throughLive(env: Env, req: Request): Promise<Response | null> {
+  let host = '';
+  try {
+    host = new URL(env.APP_ORIGIN ?? '').hostname;
+  } catch {
+    return null;
+  }
+  if (host !== 'localhost' && host !== '127.0.0.1') return null;
+  const u = new URL(req.url);
+  const session = /(?:^|;\s*)as_session=([^;]+)/.exec(req.headers.get('cookie') ?? '')?.[1];
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+  const r = await fetch(`${LIVE}${u.pathname}${u.search}`, {
+    method: req.method,
+    redirect: 'manual',
+    headers: { ...(session ? { cookie: `as_session=${session}` } : {}), ...(hasBody ? { 'content-type': 'application/json' } : {}) },
+    body: hasBody ? await req.text() : undefined,
+  });
+  return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
 export async function handleIslepos(env: Env, req: Request, user: User, path: string): Promise<Response> {
+  const live = await throughLive(env, req);
+  if (live) return live;
   // Connection management
   if (path === '/api/integrations/islepos') {
     if (req.method === 'GET') {

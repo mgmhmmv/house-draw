@@ -174,9 +174,12 @@ export interface Col<R> {
   bold?: boolean;
 }
 /** A ruled table; text is cut to fit each column. Returns markup and height. */
-export function table<R>(x: number, y: number, title: string, cols: Col<R>[], rows: R[], o: { rowH?: number; size?: number; total?: R } = {}) {
+export function table<R>(x: number, y: number, title: string, cols: Col<R>[], rows: R[], o: { rowH?: number; size?: number; total?: R; /** Letter smaller rather than cut a word off. */ fit?: boolean } = {}) {
   const rowH = o.rowH ?? 4.2;
   const size = o.size ?? Math.min(1.75, rowH * 0.42);
+  // A column whose longest entry would be cut off is lettered a little smaller (not below 1.5 mm).
+  const shown = o.total ? [...rows, o.total] : rows;
+  const sizes = cols.map((c) => (o.fit ? Math.max(Math.min(1.5, size), Math.min(size, ...shown.map((row) => (c.w - 1.6) / (Math.max(2, c.get(row).length) * 0.56)))) : size));
   const W = cols.reduce((s, c) => s + c.w, 0);
   const p: string[] = [];
   p.push(T(x, y + 2.6, title.toUpperCase(), 2.0, { w: 700, ls: 0.2 }));
@@ -185,7 +188,7 @@ export function table<R>(x: number, y: number, title: string, cols: Col<R>[], ro
   let cx = x;
   for (const c of cols) {
     const tx = c.align === 'end' ? cx + c.w - 1 : c.align === 'middle' ? cx + c.w / 2 : cx + 1;
-    p.push(T(tx, yy + rowH * 0.68, c.label.toUpperCase(), Math.min(1.45, size * 0.85), { w: 700, c: INK2, a: c.align ?? 'start' }));
+    p.push(T(tx, yy + rowH * 0.68, c.label.toUpperCase(), Math.min(Math.max(1.45, size * 0.75), size * 0.85, (c.w - 1.6) / (Math.max(3, c.label.length) * 0.66)), { w: 700, c: INK2, a: c.align ?? 'start' }));
     cx += c.w;
   }
   yy += rowH + 0.4;
@@ -195,7 +198,8 @@ export function table<R>(x: number, y: number, title: string, cols: Col<R>[], ro
     if (isTotal) p.push(RECT(x, yy, W, rowH, { fill: '#F7F7F5', sw: 0.25 }));
     else p.push(L(x, yy + rowH, x + W, yy + rowH, RULE, 0.15));
     let cx2 = x;
-    for (const c of cols) {
+    for (const [ci, c] of cols.entries()) {
+      const size = sizes[ci];
       const raw = c.get(row);
       const max = Math.max(2, Math.floor((c.w - 1.6) / (size * 0.56)));
       const txt = raw.length > max ? raw.slice(0, max - 1) + '…' : raw;

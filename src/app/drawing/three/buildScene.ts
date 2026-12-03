@@ -304,6 +304,15 @@ export function buildScene(model: BuildingProject, clay: boolean): SceneParts {
       const shoe = cylinderBetween(new THREE.Vector3(wall.x, 0.16, wall.z), new THREE.Vector3(wall.x + p.out.x * 0.18, 0.05, wall.z + p.out.y * 0.18), r, gm);
       site.add(v1, v2, v3, shoe);
     }
+    if (d.garden) {
+      const sm = metalMat(clay ? '#E2DED7' : '#A9A59B', 1, 0);
+      for (const p of d.downpipes) {
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(p.out.x ? 0.6 : 0.4, 0.05, p.out.x ? 0.4 : 0.6), sm);
+        pad.position.set(p.wall.x + p.out.x * 0.35, 0.025, p.wall.y + p.out.y * 0.35);
+        pad.receiveShadow = true;
+        site.add(pad);
+      }
+    }
     const c = d.collection;
     if (c && c.mode === 'harvesting_tank') {
       const tm = metalMat(clay ? '#E9E6E0' : '#5F7A6A', 0.8, 0);

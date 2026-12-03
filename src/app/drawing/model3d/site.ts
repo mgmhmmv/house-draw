@@ -16,7 +16,7 @@ export interface SiteRun {
 }
 export interface SiteGatePlaced {
   gate: SiteGate;
-  /** Plan rotation for library items (0 = item's back to the north: spans east–west). */
+  /** Plan rotation for library items: the back faces the street, so leaves open into the plot. */
   rot: number;
   /** Outward normal (towards the street). */
   out: P;
@@ -72,7 +72,8 @@ export function siteLayout(model: BuildingProject): SiteLayout {
     gaps[g.side].push([t0, t0 + total]);
     gates.push({
       gate: g,
-      rot: sd.rot,
+      // Gates never swing over the footway (Highways Act 1980 s.153 as good practice).
+      rot: { N: 0, S: 180, W: 270, E: 90 }[g.side],
       out: sd.out,
       main: { center: along(g.side, t0 + mainW / 2), width: mainW, asset: ASSET[g.kind] },
       ped: pedW ? { center: along(g.side, t0 + mainW + pedW / 2), width: pedW } : null,

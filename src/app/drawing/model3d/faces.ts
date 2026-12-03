@@ -45,6 +45,8 @@ export interface Face {
   /** Raised seams / courses on a roof plane, built as real geometry in 3D. */
   ribs?: { a: V3; b: V3; width: number; height: number }[];
   fill: string;
+  /** Solar faces: which panel of the layout this is. */
+  panel?: number;
   /** Painter's tie-break when depths are equal: higher draws later. */
   order: number;
 }
@@ -70,6 +72,8 @@ export interface Drainage {
   gutters: { a: V3; b: V3; out: { x: number; y: number } }[];
   downpipes: { top: V3; wall: { x: number; y: number }; out: { x: number; y: number } }[];
   collection: { mode: string; x: number; y: number; radius: number; height: number } | null;
+  /** Downpipes run out onto the garden over splash blocks. */
+  garden?: boolean;
 }
 
 const v = (x: number, y: number, z: number): V3 => ({ x, y, z });
@@ -185,7 +189,7 @@ export function stairFootprint(s: FloorLevel['stairs'][number]) {
  * Concrete steps for a stair, from z0 up `rise` metres: one block per tread (a waist under each
  * step), and for a U-stair two flights side by side with a half landing at the far end.
  */
-function stairFaces(s: FloorLevel['stairs'][number], z0: number, rise: number, fill: string): Face[] {
+export function stairFaces(s: FloorLevel['stairs'][number], z0: number, rise: number, fill: string): Face[] {
   const out: Face[] = [];
   const n = Math.max(2, s.risers);
   const r = rise / n;
@@ -449,7 +453,7 @@ function openingFaces(level: FloorLevel, o: Opening, pal: Palette, exterior: boo
         const stile = 0.09;
         const holes = [R(a0 + stile, a1 - stile, z0 + 0.14, leafTop - stile, back + side * 0.006)];
         if (leafTop < lz1 - 0.05) holes.push(R(a0, a1, leafTop + bar, lz1, back + side * 0.006));
-        const hx = a1 - stile - 0.06;
+        const hx = o.hinge === 'end' ? a0 + stile + 0.06 : a1 - stile - 0.06;
         faces.push({ kind: 'door', pts: R(a0, a1, z0, lz1, back + side * 0.006), holes, n, fill: pal.door, order: 1, lines: [[P(hx, back + side * 0.01, z0 + 0.98), P(hx, back + side * 0.01, z0 + 1.12)]], tag });
         continue;
       }
@@ -467,7 +471,7 @@ function openingFaces(level: FloorLevel, o: Opening, pal: Palette, exterior: boo
           for (const [b0, b1] of [[pz0, mid - 0.05], [mid + 0.05, pz1]])
             lines.push([P(a0 + m, back, b0), P(a1 - m, back, b0)], [P(a1 - m, back, b0), P(a1 - m, back, b1)], [P(a1 - m, back, b1), P(a0 + m, back, b1)], [P(a0 + m, back, b1), P(a0 + m, back, b0)]);
         }
-        const hx = o.style === 'double' ? c - 0.1 : s1 - fw - 0.1;
+        const hx = o.style === 'double' ? c - 0.1 : o.hinge === 'end' ? s0 + fw + 0.1 : s1 - fw - 0.1;
         lines.push([P(hx, back, z0 + 0.98), P(hx, back, z0 + 1.12)]);
       }
       faces.push({ kind: 'door', pts: R(s0 + fw, s1 - fw, z0, lz1, back), n, fill: pal.door, order: 1, lines, tag });
@@ -926,9 +930,22 @@ function drainageFor(model: BuildingProject, top: FloorLevel, eaveZ: number): { 
   const count = Math.max(1, Math.min(8, cfg.downpipeCount));
   const pipes: Drainage['downpipes'] = corners.slice(0, Math.min(count, corners.length)).map((c) => ({ top: v(c.gx, c.gy, zg), wall: { x: c.wx, y: c.wy }, out: c.out }));
   for (let i = pipes.length; i < count; i++) {
-    const t = (i - corners.length + 1) / (count - corners.length + 1);
-    const x = x0 + W * t;
-    pipes.push({ top: v(x, y1 + go, zg), wall: { x: Math.min(b.maxX, Math.max(b.minX, x)), y: b.maxY + 0.06 }, out: { x: 0, y: 1 } });
+    // Spread over the two long gutters (one on a mono-pitch), evenly between the corner pipes.
+    const k = i - corners.length;
+    const two = r.type !== 'shed';
+    const onFirst = !two || k % 2 === 0;
+    const extra = count - corners.length;
+    const mine = two ? Math.ceil((extra - (onFirst ? 0 : 1)) / 2) : extra;
+    const t = ((two ? Math.floor(k / 2) : k) + 1) / (mine + 1);
+    if (alongX || !two) {
+      const x = x0 + W * t;
+      const s = onFirst;
+      pipes.push({ top: v(x, s ? y1 + go : y0 - go, zg), wall: { x: Math.min(b.maxX, Math.max(b.minX, x)), y: s ? b.maxY + 0.06 : b.minY - 0.06 }, out: { x: 0, y: s ? 1 : -1 } });
+    } else {
+      const y = y0 + D * t;
+      const s = onFirst;
+      pipes.push({ top: v(s ? x1 + go : x0 - go, y, zg), wall: { x: s ? b.maxX + 0.06 : b.minX - 0.06, y: Math.min(b.maxY, Math.max(b.minY, y)) }, out: { x: s ? 1 : -1, y: 0 } });
+    }
   }
 
   // Each pipe's top sits on a gutter that exists (gable roofs only have gutters on two sides).
@@ -1018,7 +1035,16 @@ function drainageFor(model: BuildingProject, top: FloorLevel, eaveZ: number): { 
   if (lead) {
     const cx = lead.wall.x + lead.out.x * 0.9;
     const cy = lead.wall.y + lead.out.y * 0.9 + 0.0;
-    if (cfg.waterCollectionMode === 'harvesting_tank') {
+    if (cfg.waterCollectionMode === 'garden_redirect') {
+      // A splash block at the foot of every pipe; nothing is stored.
+      for (const p of pipes) {
+        const x = p.wall.x + p.out.x * 0.35;
+        const y = p.wall.y + p.out.y * 0.35;
+        const hx = p.out.x ? 0.3 : 0.2;
+        const hy = p.out.x ? 0.2 : 0.3;
+        faces.push(...box(x - hx, y - hy, 0, x + hx, y + hy, 0.05, 'tank', '#9A968C', 4));
+      }
+    } else if (cfg.waterCollectionMode === 'harvesting_tank') {
       const h = 1.8;
       const radius = Math.min(1.2, Math.max(0.45, Math.sqrt(cfg.harvestingTankLiters / 1000 / (Math.PI * h))));
       const ty = lead.wall.y + lead.out.y * (radius + 0.25);
@@ -1029,7 +1055,7 @@ function drainageFor(model: BuildingProject, top: FloorLevel, eaveZ: number): { 
       faces.push(...box(cx - 0.45, cy - 0.45, 0, cx + 0.45, cy + 0.45, 0.06, 'tank', '#9A968C', 4));
     }
   }
-  return { faces, drainage: { color, halfRound: cfg.gutterProfile.includes('half_round'), gutters: edges, downpipes: pipes, collection } };
+  return { faces, drainage: { color, halfRound: cfg.gutterProfile.includes('half_round'), gutters: edges, downpipes: pipes, collection, garden: cfg.waterCollectionMode === 'garden_redirect' } };
 }
 
 /** Solar panels sitting on the roof planes, using the engine's array layout. */
@@ -1131,7 +1157,7 @@ function canopyFaces(panels: ReturnType<typeof computeSolarArrayLayout>['panels'
     for (let i = 1; i < 3; i++) lines.push([lerp(pts[0], pts[1], i / 3), lerp(pts[3], pts[2], i / 3)]);
     for (let i = 1; i < 6; i++) lines.push([lerp(pts[0], pts[3], i / 6), lerp(pts[1], pts[2], i / 6)]);
     const l = Math.hypot(0, tilt, 1);
-    faces.push({ kind: 'solar', pts, n: v(0, tilt / l, 1 / l), fill: '#23324A', order: 5, lines });
+    faces.push({ kind: 'solar', pts, n: v(0, tilt / l, 1 / l), fill: '#23324A', panel: p.index, order: 5, lines });
   }
   // Mount, from the panels down: aluminium rails across the slope (two per module row) clamp the
   // modules; they sit on hot-dip galvanised (GI) steel rafters that follow the 5° tilt; the rafters
@@ -1193,8 +1219,10 @@ function solarFaces(model: BuildingProject, planes: { pts: V3[] }[]): Face[] {
     n = v(n.x / nl, n.y / nl, n.z / nl);
     const zAt = (x: number, y: number) => a.z - (n.x * (x - a.x) + n.y * (y - a.y)) / (n.z || 1) + 0.1;
     const rot = p.rotationDeg % 180 === 90 ? 0 : (p.rotationDeg * Math.PI) / 180; // a landscape panel's width/depth are already its plan size
-    const hw = p.width / 2;
-    const hd = p.depth / 2;
+    // Panels lie on the slope: seen from above, the side running up it is shortened by the pitch.
+    const horiz = Math.abs(n.x) > Math.abs(n.y);
+    const hw = (p.width / 2) * (p.fitted || !horiz || rot ? 1 : n.z);
+    const hd = (p.depth / 2) * (p.fitted || (horiz && !rot) ? 1 : n.z);
     const corner = (sx: number, sy: number) => {
       const x = p.x + sx * Math.cos(rot) - sy * Math.sin(rot);
       const y = p.y + sx * Math.sin(rot) + sy * Math.cos(rot);
@@ -1205,7 +1233,7 @@ function solarFaces(model: BuildingProject, planes: { pts: V3[] }[]): Face[] {
     const lerp = (q: V3, r: V3, t: number) => v(q.x + (r.x - q.x) * t, q.y + (r.y - q.y) * t, q.z + (r.z - q.z) * t);
     for (let i = 1; i < 3; i++) lines.push([lerp(pts[0], pts[1], i / 3), lerp(pts[3], pts[2], i / 3)]);
     for (let i = 1; i < 6; i++) lines.push([lerp(pts[0], pts[3], i / 6), lerp(pts[1], pts[2], i / 6)]);
-    faces.push({ kind: 'solar', pts, n, fill: '#23324A', order: 5, lines });
+    faces.push({ kind: 'solar', pts, n, fill: '#23324A', panel: p.index, order: 5, lines });
   }
   return faces;
 }

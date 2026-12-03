@@ -6,11 +6,13 @@
   "description": "AI-Assisted 2D/3D Building CAD, Engineering Drawing Set, Schematics & BOQ Workstation",
   "scripts": {
     "dev": "vite",
-    "dev:api": "wrangler dev --port 8787",
+    "dev:api": "wrangler dev --port 8790 --ip 127.0.0.1 --var APP_ORIGIN:http://localhost:5175",
     "db:migrate": "wrangler d1 migrations apply archstudio --local",
     "build": "tsc -b && vite build",
+    "test:rc": "esbuild tests/rc.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/rc.test.mjs --log-level=error && node node_modules/.cache/rc.test.mjs",
+    "test:engine": "esbuild tests/engine.test.ts --bundle --platform=node --format=esm --external:jspdf --outfile=node_modules/.cache/engine.test.mjs --log-level=error && node node_modules/.cache/engine.test.mjs",
     "typecheck:worker": "tsc -p worker/tsconfig.json",
-    "preview": "npm run build && wrangler dev --port 8787",
+    "preview": "npm run build && wrangler dev --port 8790 --var APP_ORIGIN:http://localhost:8790",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {

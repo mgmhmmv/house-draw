@@ -1,3 +1,4 @@
+import { finishProject } from '../../engine/compliance';
 import { useEffect, useState } from 'react';
 import { Check, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
@@ -56,7 +57,7 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'blank' }: {
     try {
       const t = TEMPLATES.find((x) => x.id === template) ?? TEMPLATES[0];
       const clientName = (customer?.name ?? client).trim();
-      const model = design ? buildFromDesign(design, { title, client: clientName, clientPhone: phone.trim(), location }) : t.create();
+      const model = design ? buildFromDesign(design, { title, client: clientName, clientPhone: phone.trim(), location }) : finishProject({ ...t.create(), meta: { ...t.create().meta, location } }, false);
       model.meta = { ...model.meta, title, client: clientName, clientPhone: phone.trim(), location };
       const { project } = await api.createProject({ name: title, client: clientName, location, template: design ? 'ai' : t.id, summary: summarize(model), model });
       if (customer) {

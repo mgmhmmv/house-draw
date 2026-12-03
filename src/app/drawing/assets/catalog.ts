@@ -941,6 +941,18 @@ export const ASSETS: AssetDef[] = [
     ],
   },
   {
+    id: 'exhaust_fan',
+    name: 'Extract fan, wall',
+    category: 'climate',
+    w: 0.3,
+    d: 0.12,
+    h: 0.3,
+    mount: 'wall',
+    elevation: 2.2,
+    keywords: 'exhaust ventilation bathroom kitchen',
+    parts: (w, d, h) => [R(0, 0, 0, w, d, h, 'white', 0.02), C(0, 0, h / 2, 0.1, d + 0.01, 'offwhite', { rot: [Math.PI / 2, 0, 0], plan: false })],
+  },
+  {
     id: 'ac_cassette',
     name: 'Ceiling cassette AC',
     category: 'climate',

@@ -9,11 +9,14 @@ import { fitsSurface } from '../assets/placement';
 import { cx } from '../../ui';
 import { buildScene, type SceneParts } from './buildScene';
 import { buildFrame } from '../model3d/faces';
-import { getSolarConfig } from '../../../model/types';
+import { movePanels } from '../../../engine/solarMove';
 import { WalkController, type Move } from './walk';
 import { buildServices, type ServiceSystem } from './services';
+import { buildStructure, disposeStructure } from './structureModel';
+import type { StructurePart } from '../../../engine/structureSolids';
 
-type Style = 'rendered' | 'clay' | 'xray';
+type Style = 'rendered' | 'clay' | 'xray' | 'structure';
+const PART_LABEL: Record<StructurePart, string> = { foundations: 'Foundations', columns: 'Columns', beams: 'Beams', slabs: 'Slabs', stairs: 'Stairs', roof: 'Roof trusses' };
 type Cut = 'all' | 'frame' | number; // everything; the roof structure with the covering off; or levels up to N with the roof off
 type Preset = 'iso' | 'front' | 'side' | 'top';
 
@@ -39,6 +42,9 @@ export interface ModelViewSelect {
   onSolarMove?: (target: { kind: 'array' } | { kind: 'panel'; index: number }, dx: number, dy: number) => void;
 }
 
+/** The 3D canvas, able to draw its view as a picture of any shape (for printing). */
+export type PaperCanvas = HTMLCanvasElement & { paperShot?: (aspect: number, width: number) => string };
+
 /** `lookOnly`: the public, look-only view (orbit, zoom, camera presets, sun); no tools, levels, X-ray or services. */
 export function ModelView({ model, select, lookOnly }: { model: BuildingProject; select?: ModelViewSelect; lookOnly?: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -51,6 +57,7 @@ export function ModelView({ model, select, lookOnly }: { model: BuildingProject;
   const [cutZ, setCutZ] = useState<number | null>(null); // horizontal section height (m), null = off
   const [walking, setWalking] = useState(false);
   const [services, setServices] = useState<'off' | 'all' | ServiceSystem>('off');
+  const [hidden, setHidden] = useState<Set<StructurePart>>(() => new Set());
   const walkRef = useRef<WalkController | null>(null);
   const fillRef = useRef<THREE.AmbientLight | null>(null);
 
@@ -143,6 +150,50 @@ export function ModelView({ model, select, lookOnly }: { model: BuildingProject;
       }
     };
     window.addEventListener('message', onSnapshot);
+
+    // For a printed sheet: the view as it stands, drawn again in the sheet's own shape, from the
+    // same side, with the camera moved so the building and its plot fill the picture.
+    (renderer.domElement as PaperCanvas).paperShot = (aspect, width) => {
+      const parts = ctx.current?.parts;
+      // Building and plot apart: a box round both would leave air above the yard.
+      const boxes = parts ? [[...parts.levels, parts.roof], [parts.site, parts.boundary]].map((list) => list.reduce((b, o) => b.expandByObject(o), new THREE.Box3())).filter((b) => !b.isEmpty()) : [];
+      const cam = camera.clone();
+      cam.aspect = aspect;
+      // Standing inside (walking), the picture stays where it is.
+      if (boxes.length && !boxes[0].containsPoint(camera.position)) {
+        const dir = camera.position.clone().sub(controls.target).normalize();
+        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+        const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+        const tanV = Math.tan((cam.fov * Math.PI) / 360) * 0.94;
+        const tanH = tanV * aspect;
+        const pts = boxes.flatMap((box) => [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z)));
+        // Nearest camera that still sees every corner, centred on what it sees.
+        const at = boxes[0].getCenter(new THREE.Vector3());
+        let dist = 0;
+        for (let pass = 0; pass < 6; pass++) {
+          dist = Math.max(...pts.map((q) => { const v = q.clone().sub(at); return v.dot(dir) + Math.max(Math.abs(v.dot(right)) / tanH, Math.abs(v.dot(up)) / tanV); }));
+          const sx = pts.map((q) => { const v = q.clone().sub(at); return v.dot(right) / (dist - v.dot(dir)); });
+          const sy = pts.map((q) => { const v = q.clone().sub(at); return v.dot(up) / (dist - v.dot(dir)); });
+          at.addScaledVector(right, ((Math.max(...sx) + Math.min(...sx)) / 2) * dist).addScaledVector(up, ((Math.max(...sy) + Math.min(...sy)) / 2) * dist);
+        }
+        dist = Math.max(...pts.map((q) => { const v = q.clone().sub(at); return v.dot(dir) + Math.max(Math.abs(v.dot(right)) / tanH, Math.abs(v.dot(up)) / tanV); }));
+        cam.position.copy(at).addScaledVector(dir, dist);
+      }
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld();
+      const ratio = renderer.getPixelRatio();
+      const size = renderer.getSize(new THREE.Vector2());
+      try {
+        renderer.setPixelRatio(1);
+        renderer.setSize(width, Math.round(width / aspect), false);
+        renderer.render(scene, cam);
+        return renderer.domElement.toDataURL('image/png');
+      } finally {
+        renderer.setPixelRatio(ratio);
+        renderer.setSize(size.x, size.y, false);
+        renderer.render(scene, camera);
+      }
+    };
 
     scene.add(new THREE.HemisphereLight('#FFFFFF', '#D9D2C3', 1.35));
     const sun = new THREE.DirectionalLight('#FFF4E2', 2.4);
@@ -281,19 +332,12 @@ export function ModelView({ model, select, lookOnly }: { model: BuildingProject;
       ghostFrame = 0;
       if (!drag) return;
       const m = modelRef.current;
-      const s = getSolarConfig(m);
       const t = drag.target;
-      const temp: BuildingProject = {
-        ...m,
-        solar:
-          t.kind === 'array'
-            ? { ...s, offsetX: (s.offsetX ?? 0) + drag.dx, offsetY: (s.offsetY ?? 0) + drag.dy }
-            : { ...s, panelOffsets: { ...(s.panelOffsets ?? {}), [t.index]: { x: (s.panelOffsets?.[t.index]?.x ?? 0) + drag.dx, y: (s.panelOffsets?.[t.index]?.y ?? 0) + drag.dy } } },
-      };
+      const temp: BuildingProject = { ...m, solar: movePanels(m, t.kind === 'array' ? 'array' : t.index, drag.dx, drag.dy) };
       const faces = buildFrame(temp).faces.filter((f) => f.kind === 'solar');
       const pos: number[] = [];
-      faces.forEach((f, i) => {
-        if (t.kind === 'panel' && i !== t.index) return;
+      faces.forEach((f) => {
+        if (t.kind === 'panel' && f.panel !== t.index) return;
         const q = f.pts.map((p) => new THREE.Vector3(p.x + f.n.x * 0.03, p.z + f.n.z * 0.03, p.y + f.n.y * 0.03));
         for (const [a, b, d] of [[0, 1, 2], [0, 2, 3]]) pos.push(q[a].x, q[a].y, q[a].z, q[b].x, q[b].y, q[b].z, q[d].x, q[d].y, q[d].z);
       });
@@ -505,11 +549,41 @@ export function ModelView({ model, select, lookOnly }: { model: BuildingProject;
   useEffect(() => {
     const c = ctx.current;
     if (!c?.parts) return;
-    c.parts.levels.forEach((g, i) => (g.visible = typeof cut !== 'number' || i <= cut));
-    c.parts.roof.visible = cut === 'all';
+    const bare = style === 'structure';
+    c.parts.levels.forEach((g, i) => (g.visible = !bare && (typeof cut !== 'number' || i <= cut)));
+    c.parts.roof.visible = !bare && cut === 'all';
     // The structure stays under the covering; "Roof frame" lifts the covering off to show it.
-    c.parts.roofFrame.visible = typeof cut !== 'number';
-  }, [cut, parts]);
+    c.parts.roofFrame.visible = typeof cut !== 'number' && !(bare && hidden.has('roof'));
+    c.parts.boundary.visible = !bare;
+    c.parts.site.visible = !bare;
+    // Nothing hides the foundations.
+    c.ground.visible = !(bare && !hidden.has('foundations'));
+  }, [cut, parts, style, hidden]);
+
+  // Structure only: the frame as designed, each part on or off.
+  const bare = style === 'structure';
+  const frameModel = useMemo(() => (bare ? buildStructure(model) : null), [model, bare]);
+  useEffect(() => {
+    const c = ctx.current;
+    if (!c || !frameModel) return;
+    c.scene.add(frameModel.group);
+    return () => {
+      c.scene.remove(frameModel.group);
+      disposeStructure(frameModel);
+    };
+  }, [frameModel]);
+  useEffect(() => {
+    if (!frameModel) return;
+    const plane = cutZ === null ? null : [new THREE.Plane(new THREE.Vector3(0, -1, 0), cutZ)];
+    for (const o of frameModel.group.children) {
+      const { part, level } = o.userData as { part: StructurePart; level: number };
+      o.visible = !hidden.has(part) && (typeof cut !== 'number' || level <= cut);
+    }
+    for (const m of frameModel.materials) {
+      m.clippingPlanes = plane;
+      m.needsUpdate = true;
+    }
+  }, [frameModel, hidden, cut, cutZ]);
 
   // Sun: sweep east to west through the day; shadow camera hugs the building.
   useEffect(() => {
@@ -547,8 +621,33 @@ export function ModelView({ model, select, lookOnly }: { model: BuildingProject;
             { id: 'rendered', label: 'Rendered' },
             { id: 'clay', label: 'Clay' },
             { id: 'xray', label: 'X-ray' },
+            { id: 'structure', label: 'Structure' },
           ]}
         />
+        {frameModel && (
+          <div className="flex max-w-full gap-1 overflow-x-auto rounded-[12px] border border-line bg-surface/95 p-1 shadow-float backdrop-blur no-scrollbar" role="group" aria-label="Structure parts">
+            {frameModel.parts.map((k) => {
+              const on = !hidden.has(k);
+              return (
+                <button
+                  key={k}
+                  aria-pressed={on}
+                  onClick={() =>
+                    setHidden((h) => {
+                      const next = new Set(h);
+                      if (on) next.add(k);
+                      else next.delete(k);
+                      return next;
+                    })
+                  }
+                  className={cx('flex h-7 shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium', on ? 'text-ink' : 'text-ink-3 line-through', 'hover:bg-sunken')}
+                >
+                  <span className={cx('h-2 w-2 rounded-full', on ? 'bg-accent' : 'bg-line')} /> {PART_LABEL[k]}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <Chips
           value={services}
           onChange={(v) => {

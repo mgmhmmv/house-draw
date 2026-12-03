@@ -173,6 +173,19 @@ export function exportBOQToCSV(project: BuildingProject, report?: BOQReport): Pr
   return triggerDownload(`${safeName}_BOQ.csv`, rows.join('\n'), 'text/csv');
 }
 
+/** "BOQ - Vishah House" */
+const boqName = (p: BuildingProject) => `BOQ - ${(p.meta.title || 'Project').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim()}`;
+
+export function exportContractBoq(project: BuildingProject, csv: string): Promise<ExportResult> {
+  return triggerDownload(`${boqName(project)}.csv`, csv, 'text/csv');
+}
+
+export async function exportContractBoqPdf(project: BuildingProject): Promise<ExportResult> {
+  const { contractBoqPdf } = await import('./boqPdf');
+  const { base64 } = await contractBoqPdf(project);
+  return triggerDownload(`${boqName(project)}.pdf`, base64, 'application/pdf', true);
+}
+
 export function exportLevelToDXF(project: BuildingProject, levelIndex = 0): Promise<ExportResult> {
   const level = project.levels[levelIndex] ?? project.levels[0];
   const bb = levelBoundingBox(level);
@@ -320,19 +333,20 @@ export function exportLevelToDXF(project: BuildingProject, levelIndex = 0): Prom
     const half = op.width / 2;
 
     if (op.kind === 'door') {
-      const hingeX = cx - ux * half;
-      const hingeY = cy - uy * half;
+      const hs = op.hinge === 'end' ? -1 : 1;
+      const hingeX = cx - ux * half * hs;
+      const hingeY = cy - uy * half * hs;
       const openX = hingeX + vx * op.width;
       const openY = hingeY + vy * op.width;
-      addLine('A-DOOR', hingeX, hingeY, cx + ux * half, cy + uy * half);
+      addLine('A-DOOR', hingeX, hingeY, cx + ux * half * hs, cy + uy * half * hs);
       addLine('A-DOOR', hingeX, hingeY, openX, openY);
       // Quarter-circle door swing chord approximation (4 segments)
-      let prevX = cx + ux * half;
-      let prevY = cy + uy * half;
+      let prevX = cx + ux * half * hs;
+      let prevY = cy + uy * half * hs;
       for (let s = 1; s <= 4; s++) {
         const a = (Math.PI / 2) * (s / 4);
-        const px = hingeX + (ux * Math.cos(a) + vx * Math.sin(a)) * op.width;
-        const py = hingeY + (uy * Math.cos(a) + vy * Math.sin(a)) * op.width;
+        const px = hingeX + (ux * hs * Math.cos(a) + vx * Math.sin(a)) * op.width;
+        const py = hingeY + (uy * hs * Math.cos(a) + vy * Math.sin(a)) * op.width;
         addLine('A-DOOR', prevX, prevY, px, py);
         prevX = px;
         prevY = py;
@@ -760,7 +774,7 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
     </div>
     <div class="kpis">
       <div class="kpi"><div class="kpi-lbl">Gross Floor Area</div><div class="kpi-val">${totalArea.toFixed(1)} m²</div></div>
-      <div class="kpi"><div class="kpi-lbl">Glazing Ratio (IBC)</div><div class="kpi-val">${sched.glazingToFloorPct}% (${sched.totalWindowGlazingM2} m²)</div></div>
+      <div class="kpi"><div class="kpi-lbl">Glazing Ratio (BS 8206-2)</div><div class="kpi-val">${sched.glazingToFloorPct}% (${sched.totalWindowGlazingM2} m²)</div></div>
       <div class="kpi"><div class="kpi-lbl">Electrical Demand</div><div class="kpi-val">${sld.diversifiedLoadKW} kW / ${sld.designCurrentAmps} A</div></div>
       <div class="kpi"><div class="kpi-lbl">Est. Construction Cost</div><div class="kpi-val">${cur}${boq.grandTotal.toLocaleString()}</div></div>
     </div>
@@ -768,9 +782,9 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
     <table>
       <thead><tr><th>Sheet</th><th>Title</th><th>Applicable Standards</th><th>Status</th></tr></thead>
       <tbody>
-        <tr><td>A-000</td><td>Cover Sheet, General Notes & Code Compliance Matrix</td><td>ISO 128 · AIA CAD · IBC 2024</td><td>Issued for Construction</td></tr>
-        <tr><td>A-101</td><td>Architectural Floor Plans, Door/Window & Room Schedules</td><td>ISO 128 · IBC 2024 §1208 · ADA</td><td>Issued for Construction</td></tr>
-        <tr><td>S-101</td><td>Structural Foundation, Column, RC Beam & BS 8666 BBS</td><td>ACI 318-19 · Eurocode 2 · BS 8666</td><td>Issued for Construction</td></tr>
+        <tr><td>A-000</td><td>Cover Sheet, General Notes & Code Compliance Matrix</td><td>ISO 128 · BS 8888</td><td>Issued for Construction</td></tr>
+        <tr><td>A-101</td><td>Architectural Floor Plans, Door/Window & Room Schedules</td><td>ISO 128 · BS 8888 · AD K / AD M</td><td>Issued for Construction</td></tr>
+        <tr><td>S-101</td><td>Structural Foundation, Column, RC Beam & BS 8666 BBS</td><td>BS 8110 · BS 8004 · BS 8666</td><td>Issued for Construction</td></tr>
         <tr><td>E-101</td><td>Electrical SLD, Voltage Drop & Fault Protection Schedule</td><td>IEC 60617 · IEC 60364 · BS 7671</td><td>Issued for Construction</td></tr>
         <tr><td>P-101</td><td>Plumbing Supply, Inspection Chambers & EN 12056 Stormwater</td><td>IPC · BS EN 806 · EN 12056-3</td><td>Issued for Construction</td></tr>
         <tr><td>Q-101</td><td>Bill of Quantities & Raw Material Take-Off</td><td>CSI MasterFormat / SMM7</td><td>Tender Ready</td></tr>
@@ -791,7 +805,7 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
     </table>
 
     <p style="font-family:monospace;font-size:11px;margin-top:12px;line-height:1.5;color:#334155">
-      <strong>GENERAL NOTES:</strong> Drawing drafting conventions per ISO 128 &amp; BS 8888. Structural concrete C25/30 (min 25 MPa), rebar B500B (fy=500 MPa), cover 25mm slabs / 40mm columns / 50mm footings over 100mm C15 PCC blinding; safe bearing capacity 150 kN/m² at -0.90m NGL.
+      <strong>GENERAL NOTES:</strong> Drawing drafting conventions per ISO 128 &amp; BS 8888. Structural concrete C32/40 to BS 8500 (XS1), rebar B500B (fy=500 MPa), cover 25mm slabs / 40mm columns / 50mm footings over 100mm C15 PCC blinding; safe bearing capacity 150 kN/m² at -0.90m NGL.
       Electrical supply ${escapeHtml(sld.supplySystem)} (${escapeHtml(sld.mainBreakerSpec)}, PF ${sld.powerFactor}, SPD: ${escapeHtml(sld.spdSpec)}, max ΔV ${sld.maxVoltageDropPct}%). Plumbing supply ${escapeHtml(plumb.supplyMainPipe)},
       peak demand ${plumb.peakFlowLps} L/s (${plumb.totalWSFU} WSFU / ${plumb.totalDFU} DFU), Soil stack ${escapeHtml(plumb.soilStackPipe)}, Stormwater ${plumb.stormwaterRunoffLps} L/s via ${plumb.rainwaterDownpipesCount}× ${escapeHtml(plumb.rainwaterPipeSpec)}.
     </p>
@@ -805,7 +819,7 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
     ${buildPlanSVGMarkup(project)}
     <div class="grid-2">
       <div>
-        <h3>Door Schedule (IBC §1010)</h3>
+        <h3>Door Schedule</h3>
         <table>
           <thead><tr><th>Mark</th><th>Type</th><th class="num">W×H (mm)</th><th>Fire Rating</th><th class="num">Qty</th></tr></thead>
           <tbody>
@@ -833,7 +847,7 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
         </table>
       </div>
     </div>
-    <h3>Room Finish & IBC 1208 Minimum Area Schedule</h3>
+    <h3>Room Finish & Minimum Area Schedule</h3>
     <table>
       <thead><tr><th>Room Code</th><th>Level</th><th>Room Name</th><th class="num">Area (m²)</th><th>Floor Finish</th><th>Status</th></tr></thead>
       <tbody>
@@ -850,7 +864,7 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
   <section class="sheet">
     <div class="sheet-hdr">
       <div class="sheet-code">SHEET S-101 · STRUCTURAL FOUNDATION, BEAM & BAR BENDING SCHEDULE</div>
-      <div style="font-family:monospace;font-size:12px">ACI 318-19 · Eurocode 2 · BS 8666 · RC Columns: ${sched.columns.length}</div>
+      <div style="font-family:monospace;font-size:12px">BS 8110 · BS 8004 · BS 8666 · RC Columns: ${sched.columns.length}</div>
     </div>
     <h3>Column & Pad Footing Schedule (incl. 100mm PCC Blinding)</h3>
     <table>

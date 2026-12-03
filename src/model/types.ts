@@ -130,10 +130,10 @@ export const WATER_COLLECTION_META: Record<
     badgeColor: '#475569',
   },
   garden_redirect: {
-    label: 'Landscape Bioswale & Garden Irrigation Redirect',
-    shortLabel: 'Garden Redirect',
-    desc: 'Diverts gutter downpipes via splash blocks & perforated sub-surface distribution pipes into garden planter swales.',
-    unitCost: 420,
+    label: 'Rainwater direct to garden, splash block at each downpipe',
+    shortLabel: 'Garden direct',
+    desc: 'Downpipes discharge over concrete splash blocks onto the garden, falling away from the walls. No tank.',
+    unitCost: 120,
     badgeColor: '#16a34a',
   },
 };
@@ -244,6 +244,8 @@ export interface SolarPVConfig {
   serviceGapEvery?: number;
   /** Width of each service gap, metres (default 0.6). */
   serviceGapWidth?: number;
+  /** Offsets are from the layout fitted to the slopes, not from the plain grid. */
+  offsetsOn?: 'fit';
   panelOffsets?: Record<number, Point2D>; // per-panel manual (x, y) offset in meters
   dcRouteMode?: WiringRouteMode; // PV array -> Inverter conduit route preset
   acRouteMode?: WiringRouteMode; // Inverter -> MDB feeder conduit route preset
@@ -281,7 +283,11 @@ export interface Opening {
   width: number; // meters
   height: number; // meters
   sillHeight: number; // meters from floor (0 for doors, ~0.9 for windows)
-  swingDirection: 1 | -1; // left/right or inward/outward normal side
+  swingDirection: 1 | -1; // which face of the wall a door leaf opens to: +1 = the wall's normal side
+  /** Which jamb a single leaf hangs on (along the wall from its start). Start when absent. */
+  hinge?: 'start' | 'end';
+  /** Handing chosen by the user: the standards engine checks it but never changes it. */
+  swingLocked?: boolean;
   label?: string; // e.g., D1, W1
   /** Frame (or door leaf) colour, #rrggbb; the project's window-frame / door finish otherwise. */
   frameColor?: string;
@@ -298,6 +304,8 @@ export interface Room {
   name: string;
   category: RoomCategory;
   polygon: Point2D[];
+  /** A bathroom: the bedroom (room id) it is attached to. Its only door is from there. */
+  attachedTo?: string;
   finish: FloorFinish;
   ceilingHeight: number; // meters
   color?: string;
@@ -579,13 +587,15 @@ export function getRoofStructure(roof: RoofConfig): RoofStructureConfig {
 }
 
 export function getRoofDrainageConfig(roof: RoofConfig): RoofDrainageConfig {
+  // Rainwater runs to the garden unless a tank, cistern, soakaway or drain is chosen.
+  const mode = roof.waterCollectionMode ?? 'garden_redirect';
   return {
     gutterEnabled: roof.gutterEnabled ?? true,
     gutterProfile: roof.gutterProfile ?? 'half_round_pvc',
     downpipeCount: roof.downpipeCount ?? 4,
-    waterCollectionMode: roof.waterCollectionMode ?? 'harvesting_tank',
+    waterCollectionMode: mode,
     harvestingTankLiters: roof.harvestingTankLiters ?? 3500,
-    firstFlushDiverter: roof.firstFlushDiverter ?? true,
+    firstFlushDiverter: roof.firstFlushDiverter ?? (mode === 'harvesting_tank' || mode === 'underground_cistern'),
   };
 }
 
@@ -650,9 +660,14 @@ export interface BuildingProject {
   roof: RoofConfig;
   sections: SectionLine[];
   rates: BOQRateConfig;
+  /** Contract BOQ: rates changed for this project (MVR, material and labour), and GST %. */
+  contractRates?: Record<string, { material: number; labour: number }>;
+  contractGst?: number;
   solar?: SolarPVConfig;
   /** How water reaches the fittings: mains pressure, or a ground tank with a pressure pump (no overhead tanks). */
   waterSupply?: Partial<WaterSupplyConfig>;
+  /** Wind, rain and ground the building is designed for; from the location when absent. */
+  siteConditions?: SiteConditions;
   /** The plot: its outline, boundary wall, gates and the meter on the wall. */
   site?: Partial<SiteConfig>;
   design?: MaterialDesignConfig;
@@ -662,6 +677,22 @@ export interface BuildingProject {
    * always opens with them, even if they are removed from the library.
    */
   customAssets?: Record<string, { id: string; name: string; w: number; d: number; h: number; parts: unknown[]; [k: string]: unknown }>;
+}
+
+/** Site values that override what the engine works out from the location (from a survey or site investigation). */
+export interface SiteConditions {
+  /** Basic wind speed Vb, hourly mean at 10 m, 50-year (m/s). */
+  basicWindSpeed?: number;
+  /** Presumed or tested allowable bearing pressure (kN/m²). */
+  bearingKPa?: number;
+  /** Underside of pad foundations below natural ground (m). */
+  foundationDepth?: number;
+  /** Pads or a raft, when the engineer has decided; otherwise by rule. */
+  foundation?: 'pad' | 'raft';
+  /** Design rainfall intensity for eaves gutters (mm/h). */
+  rainfallMmh?: number;
+  /** Groundwater below natural ground (m), from trial pits. */
+  waterTable?: number;
 }
 
 export const DEFAULT_SOLAR_CONFIG: SolarPVConfig = {
@@ -843,6 +874,8 @@ export type ActiveSheetId =
   | 'A-201' // 4 Elevations (N, S, E, W)
   | 'A-301' // Architectural & Structural Cross-Section
   | 'S-101' // Structural Foundation & Framing Plan
+  | 'S-201' // Structural drawings: footings, framing, roof loads, schedules, details
+  | 'G-101' // Standards and checks
   | 'R-101' // Roof plan
   | 'M-101' // Water & electrical plan
   | 'D-101' // Sewage plan

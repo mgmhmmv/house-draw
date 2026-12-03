@@ -5,12 +5,14 @@
  * door, windows on the outside walls, stairs, furniture, columns, grid, services and the roof.
  */
 import { uid } from '../../engine/geometry';
-import { autoGenerateStructuralGrid, autoPlaceStructuralColumns } from '../../engine/geometry';
-import { autoPopulateMEPForLevel } from '../../engine/mepEngine';
+import { autoPopulateMEPForLevel, boardSpot } from '../../engine/mepEngine';
 import { DEFAULT_BOQ_RATES } from '../../model/presets';
-import { DEFAULT_SOLAR_CONFIG, type BuildingProject, type FloorLevel, type FurnitureItem, type GateKind, type MEPNode, type Opening, type PlotSide, type Room, type RoomCategory, type RoofType, type Wall } from '../../model/types';
+import { DEFAULT_SOLAR_CONFIG, type BuildingProject, type FloorLevel, type GateKind, type MEPNode, type Opening, type PlotSide, type Room, type RoomCategory, type RoofType, type Wall } from '../../model/types';
 import { siteLayout } from '../drawing/model3d/site';
 import { withRailings } from '../../engine/railings';
+import { designStair, finishProject, fixFurniture, fixSolar } from '../../engine/compliance';
+import { attachedBaths } from '../../../shared/standards';
+import { solveDoors } from '../../engine/doors';
 
 export interface AiRoom {
   name: string;
@@ -19,8 +21,12 @@ export interface AiRoom {
   y: number;
   w: number;
   d: number;
+  /** A bathroom: the bedroom it belongs to (its only door is from there); '' for a common one. */
+  attached_to?: string;
 }
 export interface AiDesign {
+  /** Every bedroom has its own bathroom, entered only from it. */
+  attached_baths?: 'all' | 'some' | 'none';
   reasoning: string;
   name: string;
   summary: string;
@@ -37,7 +43,7 @@ export interface AiDesign {
     meter_at_gate?: boolean;
   };
   /** Services the brief asked for. */
-  services?: { ac_rooms?: string[]; solar?: boolean; mdb_room?: string; inverter_room?: string };
+  services?: { rainwater_tank_litres?: number; ac_rooms?: string[]; solar?: boolean; mdb_room?: string; inverter_room?: string };
   /** Finishes the brief asked for. */
   finishes?: { floor_tile?: { size_mm?: number; colour?: string; hex?: string }; wet_area_tile?: { size_mm?: number; colour?: string; hex?: string } };
 }
@@ -184,35 +190,18 @@ function wallOn(built: Built, horizontal: boolean, c: number, at: number): Wall 
 function door(w: Wall, center: { x: number; y: number }, width: number, label: string, swing: 1 | -1 = 1): Opening {
   return { id: uid('op'), wallId: w.id, kind: 'door', style: 'single', offset: along(w, center), width, height: 2.15, sillHeight: 0, swingDirection: swing, label };
 }
-function windowOn(w: Wall, center: { x: number; y: number }, width: number, small: boolean, label: string): Opening {
-  return { id: uid('op'), wallId: w.id, kind: 'window', style: 'casement', offset: along(w, center), width, height: small ? 0.6 : 1.35, sillHeight: small ? 1.6 : 0.9, swingDirection: 1, label };
+function windowOn(w: Wall, center: { x: number; y: number }, width: number, small: boolean, label: string, sill = 0.9): Opening {
+  return { id: uid('op'), wallId: w.id, kind: 'window', style: 'casement', offset: along(w, center), width, height: small ? 0.6 : 2.25 - sill, sillHeight: small ? 1.6 : sill, swingDirection: 1, label };
 }
 
-function furnish(r: AiRoom): FurnitureItem[] {
-  const cx = r.x + r.w / 2;
-  const area = r.w * r.d;
-  const item = (type: string, x: number, y: number, w: number, d: number, rotation = 0): FurnitureItem => ({ id: uid('f'), type, position: { x, y }, rotation, width: w, depth: d });
-  switch (r.category) {
-    case 'bedroom': {
-      const dbl = area >= 10;
-      const bw = dbl ? 1.6 : 1.0;
-      if (r.w < bw + 0.6 || r.d < 2.6) return [];
-      return [item(dbl ? 'bed_double' : 'bed_single', cx, r.y + 0.12 + 1.05, bw, 2.1)];
-    }
-    case 'living':
-      return r.w >= 3 && r.d >= 3 ? [item('sofa', cx, r.y + 0.6, Math.min(2.2, r.w - 1), 0.9)] : [];
-    case 'dining':
-      return r.w >= 2.6 && r.d >= 2.6 ? [item('dining_table', cx, r.y + r.d / 2, 1.6, 0.9)] : [];
-    default:
-      return [];
-  }
-}
-
-function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorLevel | null): FloorLevel {
-  const rooms = rooms0.filter((r) => r.w > 0.3 && r.d > 0.3).map((r) => ({ ...r, x: S(r.x), y: S(r.y), w: S(r.w), d: S(r.d) }));
+export function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorLevel | null, step = 0.05, allAttached = false): FloorLevel {
+  const G = (v: number) => Number((Math.round(v / step) * step).toFixed(3));
+  const rooms = rooms0.filter((r) => r.w > 0.3 && r.d > 0.3).map((r) => ({ ...r, x: G(r.x), y: G(r.y), w: G(r.w), d: G(r.d) }));
   const built = buildWalls(rooms, `l${index}`);
   const openings: Opening[] = [];
   const doored = new Set<number>();
+  // Attached baths are entered from their bedroom and nowhere else.
+  const attached = attachedBaths(rooms, allAttached);
 
   // Doors: grow outwards from the entrance through shared walls, circulation first.
   const entry = rooms.findIndex((r) => r.category === 'porch') >= 0 ? rooms.findIndex((r) => r.category === 'porch') : rooms.findIndex((r) => r.category === 'hallway') >= 0 ? rooms.findIndex((r) => r.category === 'hallway') : Math.max(0, rooms.findIndex((r) => r.category === 'living'));
@@ -226,7 +215,7 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
   };
   // A verandah or balcony only ever gets the front door into the house, never doors to rooms.
   const priority = (from: AiRoom, to: AiRoom) =>
-    OUTDOOR.has(from.category) ? (index === 0 && OPEN.has(to.category) ? -1 : 9) : /stair/i.test(from.name) ? 2.5 : CIRC.has(from.category) ? 0 : to.category === 'bathroom' && from.category === 'bedroom' ? 1 : 2;
+    OUTDOOR.has(from.category) ? (index === 0 && OPEN.has(to.category) ? -1 : to.category === 'utility' ? 2.4 : 9) : from.category === 'bathroom' ? 8 : from.category === 'bedroom' && to.category === 'bedroom' ? 7 : /stair/i.test(from.name) ? 2.5 : CIRC.has(from.category) ? 0 : to.category === 'bathroom' && from.category === 'bedroom' ? 1 : 2;
   let frontDone = false;
   for (let guard = 0; guard < rooms.length * 2; guard++) {
     let best: { i: number; j: number; sh: NonNullable<ReturnType<typeof shared>>; p: number } | null = null;
@@ -239,7 +228,9 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
         }
         const sh = shared(rooms[i], r);
         if (!sh || sh.s1 - sh.s0 < 0.8) return;
-        const base = priority(rooms[i], r);
+        // Only its bedroom leads to an attached bath, and it leads nowhere else.
+        if (attached.has(i) || (attached.has(j) && attached.get(j) !== i)) return;
+        const base = attached.has(j) ? 1 : priority(rooms[i], r);
         if (base >= 9 || (base < 0 && frontDone)) return;
         const p = base - Math.min(0.5, (sh.s1 - sh.s0) / 10);
         if (!best || p < best.p) best = { i, j, sh, p };
@@ -247,13 +238,15 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
     if (!best) break;
     const { i: from, j, sh } = best as { i: number; j: number; sh: NonNullable<ReturnType<typeof shared>>; p: number };
     const len = sh.s1 - sh.s0;
-    const front = OUTDOOR.has(rooms[from].category) && index === 0;
-    const width = front ? Math.min(1.0, len - 0.2) : Math.min(rooms[j].category === 'bathroom' ? 0.75 : 0.9, len - 0.2);
+    const front = OUTDOOR.has(rooms[from].category) && index === 0 && OPEN.has(rooms[j].category);
+    // 900 openings (826 leaf, 775 clear, AD M Table 1.1); bathrooms off a bedroom 800.
+    const wet = rooms[j].category === 'bathroom' || rooms[j].category === 'utility';
+    const width = front ? Math.min(1.0, len - 0.2) : Math.min(wet && (index > 0 || rooms[from].category === 'bedroom') ? 0.8 : 0.9, len - 0.2);
     // Front door centred on the verandah; others near one end of the wall (room for furniture).
     const at = front || len <= 2.4 ? (sh.s0 + sh.s1) / 2 : sh.s0 + 0.15 + width / 2;
     const w = wallOn(built, sh.horizontal, sh.c, at);
     if (w && width >= 0.6) {
-      openings.push(door(w, sh.horizontal ? { x: at, y: sh.c } : { x: sh.c, y: at }, width, front ? 'D0' : width < 0.8 ? 'D2' : 'D1'));
+      openings.push(door(w, sh.horizontal ? { x: at, y: sh.c } : { x: sh.c, y: at }, width, front ? 'D0' : width < 0.85 ? 'D2' : 'D1'));
       doored.add(j);
       if (front) frontDone = true;
     }
@@ -298,7 +291,7 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
     const runs = edges
       .map((e) => {
         // Exterior stretch of this edge (longest contiguous).
-        const ps = built.pieces.filter((p) => p.horizontal === e.horizontal && Math.abs(p.c - e.c) < 0.02 && p.a >= e.s0 - 1e-6 && p.b <= e.s1 + 1e-6 && built.pieceWall.get(p)?.isExterior && p.rooms.length === 1);
+        const ps = built.pieces.filter((p) => p.horizontal === e.horizontal && Math.abs(p.c - e.c) < 0.02 && p.a >= e.s0 - 1e-6 && p.b <= e.s1 + 1e-6 && built.pieceWall.get(p)?.isExterior && (p.rooms.length === 1 || p.rooms.some((q) => OUTDOOR.has(rooms[q].category))));
         if (!ps.length) return null;
         ps.sort((p, q) => q.b - q.a - (p.b - p.a));
         return { ...e, a: ps[0].a, b: ps[0].b, wall: built.pieceWall.get(ps[0])! };
@@ -309,12 +302,17 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
     const count = small || r.category === 'hallway' ? 1 : Math.min(2, runs.length);
     for (const run of runs.slice(0, count)) {
       const len = run.b - run.a;
-      const width = small ? 0.6 : r.category === 'hallway' ? Math.min(0.9, len - 0.6) : Math.max(0.9, Math.min(1.5, len - 0.8));
-      const m = (run.a + run.b) / 2;
+      // Glass for at least a tenth of the floor (BS 8206-2), shared by the room's windows.
+      const want = S((r.w * r.d * 0.105) / (count * (r.category === 'kitchen' ? 1.2 : 1.35)) + 0.03);
+      const width = small ? 0.6 : r.category === 'hallway' ? Math.min(0.9, len - 0.6) : Math.max(0.9, Math.min(Math.max(1.5, Math.min(2.4, want)), len - 0.8));
+      // Middle of the wall, or as near it as a door in the same wall allows.
+      const free = (c: number) => !openings.some((o) => o.wallId === run.wall.id && Math.abs(o.offset * wallLen(run.wall) - along(run.wall, run.horizontal ? { x: c, y: run.c } : { x: run.c, y: c }) * wallLen(run.wall)) < (o.width + width) / 2 + 0.2);
+      const mid0 = (run.a + run.b) / 2;
+      const m = [mid0, ...Array.from({ length: 30 }, (_, k) => mid0 + (k % 2 ? -1 : 1) * Math.ceil((k + 1) / 2) * 0.1)].find((c) => c - width / 2 >= run.a + 0.3 && c + width / 2 <= run.b - 0.3 && free(c)) ?? mid0;
       // Not on top of a door in the same wall.
       const clash = openings.some((o) => o.wallId === run.wall.id && Math.abs(o.offset * wallLen(run.wall) - along(run.wall, run.horizontal ? { x: m, y: run.c } : { x: run.c, y: m }) * wallLen(run.wall)) < (o.width + width) / 2 + 0.2);
       if (clash) continue;
-      openings.push(windowOn(run.wall, run.horizontal ? { x: m, y: run.c } : { x: run.c, y: m }, width, small, small ? 'W2' : width >= 1.4 ? 'W1' : 'W3'));
+      openings.push(windowOn(run.wall, run.horizontal ? { x: m, y: run.c } : { x: run.c, y: m }, width, small, small ? 'W2' : r.category === 'kitchen' ? 'W4' : width >= 1.4 ? 'W1' : 'W3', r.category === 'kitchen' ? 1.05 : 0.9));
     }
   }
 
@@ -332,6 +330,8 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
     ceilingHeight: 3.0,
   }));
 
+  for (const [b, k] of attached) roomObjs[b].attachedTo = roomObjs[k].id;
+
   let lvl: FloorLevel = {
     id: `lvl_${index}`,
     index,
@@ -344,19 +344,46 @@ function buildLevel(rooms0: AiRoom[], index: number, name: string, below: FloorL
     rooms: roomObjs,
     columns: [],
     stairs: [],
-    furniture: rooms.flatMap(furnish),
+    furniture: [],
     mepNodes: [],
     mepCircuits: [],
   };
-  lvl.columns = autoPlaceStructuralColumns(lvl);
+  // Which way every door opens, its hanging jamb and its place along the wall: by rule.
+  lvl = solveDoors(lvl, below, { reposition: true });
   return lvl;
+}
+
+/** Walls along the sides of a flight that would otherwise be open to the next room. */
+function encloseStair(lvl: FloorLevel, s: FloorLevel['stairs'][number], room: AiRoom, prefix: string) {
+  const along = s.direction === 'N' || s.direction === 'S';
+  const a = along ? s.origin.y : s.origin.x;
+  const b = a + s.length;
+  const lines = along ? [S(room.x), S(room.x + room.w)] : [S(room.y), S(room.y + room.d)];
+  // From the room's far end when the flight starts there, so no slot is left behind it.
+  const r0 = along ? S(room.y) : S(room.x);
+  const r1 = along ? S(room.y + room.d) : S(room.x + room.w);
+  const from = a - r0 < 0.15 ? r0 : a;
+  const to = r1 - b < 0.15 ? r1 : b;
+  lines.forEach((c, i) => {
+    const mid = (from + to) / 2;
+    const has = lvl.walls.some((w) => {
+      const h = Math.abs(w.start.y - w.end.y) < 0.02;
+      if (along ? h : !h) return false;
+      const wc = along ? w.start.x : w.start.y;
+      const lo = along ? Math.min(w.start.y, w.end.y) : Math.min(w.start.x, w.end.x);
+      const hi = along ? Math.max(w.start.y, w.end.y) : Math.max(w.start.x, w.end.x);
+      return Math.abs(wc - c) < 0.1 && lo < mid && hi > mid;
+    });
+    if (has) return;
+    lvl.walls.push({ id: `${prefix}w${i}`, start: along ? { x: c, y: from } : { x: from, y: c }, end: along ? { x: c, y: to } : { x: to, y: c }, thickness: INT_T, height: WALL_H, isExterior: false, isLoadBearing: false, material: 'cmu' });
+  });
 }
 
 export function buildFromDesign(d: AiDesign, meta: { title: string; client: string; clientPhone?: string; location: string }): BuildingProject {
   const levels: FloorLevel[] = [];
   d.floors.forEach((f, i) => {
     const name = f.name || (i === 0 ? 'Ground Floor' : `Level ${i}`);
-    levels.push(buildLevel(f.rooms, i, i === 0 ? `${name} (FGL +${PLINTH.toFixed(2)}m)` : name, levels[i - 1] ?? null));
+    levels.push(buildLevel(f.rooms, i, i === 0 ? `${name} (FGL +${PLINTH.toFixed(2)}m)` : name, levels[i - 1] ?? null, 0.05, d.attached_baths === 'all'));
   });
   // Railings round every balcony and roof terrace above the ground floor.
   levels.forEach((l, i) => (levels[i] = withRailings(l)));
@@ -364,16 +391,13 @@ export function buildFromDesign(d: AiDesign, meta: { title: string; client: stri
   for (let i = 0; i < levels.length - 1; i++) {
     const st = d.floors[i].rooms.find((r) => /stair/i.test(r.name));
     if (!st) continue;
-    const alongY = st.d >= st.w;
-    levels[i].stairs.push({
-      id: uid('st'),
-      origin: { x: S(st.x) + 0.1, y: S(st.y) + 0.1 },
-      width: Math.max(0.9, (alongY ? st.w : st.d) - 0.2),
-      length: Math.max(2, (alongY ? st.d : st.w) - 0.2),
-      direction: alongY ? 'N' : 'E',
-      shape: (alongY ? st.w : st.d) >= 2.2 ? 'u_shape' : 'straight',
-      risers: Math.ceil(F2F / 0.175),
-    });
+    const circ = d.floors[i].rooms.filter((r) => CIRC.has(r.category) && r !== st);
+    const above = d.floors[i + 1].rooms.filter((r) => CIRC.has(r.category) && !/stair/i.test(r.name));
+    const stair = designStair({ x: S(st.x), y: S(st.y), w: S(st.w), d: S(st.d) }, F2F, circ, above.length ? above : circ);
+    levels[i].stairs.push({ id: uid('st'), ...stair });
+    // The flight's open sides are walled on both floors (stair below, stairwell above); the foot and
+    // the arrival stay open to the hall.
+    for (const k of [i, i + 1]) encloseStair(levels[k], levels[i].stairs[levels[i].stairs.length - 1], d.floors[i].rooms.filter((r) => r === st)[0], `l${k}s${i}`);
   }
   const today = new Date().toISOString().slice(0, 10);
 
@@ -392,7 +416,7 @@ export function buildFromDesign(d: AiDesign, meta: { title: string; client: stri
       if (t.hex && /^#[0-9a-f]{6}$/i.test(t.hex)) r.floorColor = t.hex;
     }
 
-  const project: BuildingProject = {
+  let project: BuildingProject = {
     id: uid('proj'),
     meta: {
       title: meta.title,
@@ -408,7 +432,7 @@ export function buildFromDesign(d: AiDesign, meta: { title: string; client: stri
       plotDepth: d.plot.depth,
       currency: '$',
     },
-    grid: autoGenerateStructuralGrid(levels[0]),
+    grid: { xAxes: [], yAxes: [] },
     levels,
     roof: { type: d.roof.type, pitchDeg: d.roof.type === 'flat' ? 2 : Math.min(35, Math.max(12, d.roof.pitchDeg || 22)), overhang: d.roof.type === 'flat' ? 0.3 : 0.9, material: d.roof.type === 'flat' ? 'concrete_slab' : 'marine_metal', parapetHeight: d.roof.type === 'flat' ? 1.0 : 0.5 },
     sections: [],
@@ -442,27 +466,37 @@ export function buildFromDesign(d: AiDesign, meta: { title: string; client: stri
     };
   }
 
+  // Rainwater runs to the garden; a tank only when the brief asks for one.
+  const rwl = Number(d.services?.rainwater_tank_litres);
+  project.roof.waterCollectionMode = rwl >= 200 ? 'harvesting_tank' : 'garden_redirect';
+  if (rwl >= 200) project.roof.harvestingTankLiters = Math.min(20000, Math.max(500, rwl));
+
   // Services: solar, which rooms get AC, and where the boards go.
   const sv = d.services ?? {};
   project.solar = { ...DEFAULT_SOLAR_CONFIG, enabled: sv.solar ?? true };
+  project = fixSolar(project);
   const acNames = sv.ac_rooms?.map((n) => n.trim().toLowerCase()).filter(Boolean);
   const acRoom = acNames ? (r: Room) => acNames.some((n) => r.name.toLowerCase() === n || r.name.toLowerCase().includes(n) || n.includes(r.name.toLowerCase())) : undefined;
+  // Structure, doors against stairs, then furniture and fittings; the services run to those.
+  project = fixFurniture(finishProject(project));
   const sl = project.site ? siteLayout(project) : null;
   project.levels = project.levels.map((lvl, i) => {
     const pre: MEPNode[] = [];
     const inRoom = (name?: string) => (name ? lvl.rooms.find((r) => r.name.toLowerCase() === name.toLowerCase()) ?? lvl.rooms.find((r) => r.name.toLowerCase().includes(name.toLowerCase())) : undefined);
-    const spot = (r: Room, k: number) => {
-      const xs = r.polygon.map((q) => q.x);
-      const ys = r.polygon.map((q) => q.y);
-      return { x: Math.min(...xs) + 0.4 + k * 0.7, y: Math.min(...ys) + 0.15 };
+    // Boards go on a clear stretch of wall, off the door's wall if there is another.
+    const taken: { x: number; y: number }[] = [];
+    const spot = (r: Room) => {
+      const at = boardSpot(r, lvl, taken);
+      taken.push(at.position);
+      return at;
     };
     if (i === 0) {
       const mdbRoom = inRoom(sv.mdb_room);
-      if (mdbRoom) pre.push({ id: uid('mep'), kind: 'mdb', system: 'electrical', position: spot(mdbRoom, 0), label: 'MDB', roomId: mdbRoom.id });
+      if (mdbRoom) pre.push({ id: uid('mep'), kind: 'mdb', system: 'electrical', ...spot(mdbRoom), label: 'MDB', roomId: mdbRoom.id });
       const invRoom = inRoom(sv.inverter_room) ?? mdbRoom;
       if (invRoom && project.solar?.enabled) {
-        pre.push({ id: uid('mep'), kind: 'solar_inv', system: 'electrical', position: spot(invRoom, 1), label: 'INV', roomId: invRoom.id });
-        pre.push({ id: uid('mep'), kind: 'solar_bess', system: 'electrical', position: spot(invRoom, 2), label: 'BAT', roomId: invRoom.id });
+        pre.push({ id: uid('mep'), kind: 'solar_inv', system: 'electrical', ...spot(invRoom), label: 'INV', roomId: invRoom.id });
+        pre.push({ id: uid('mep'), kind: 'solar_bess', system: 'electrical', ...spot(invRoom), label: 'BAT', roomId: invRoom.id });
       }
       if (sl?.meter) pre.push({ id: uid('mep'), kind: 'utility_meter', system: 'electrical', position: { x: Number(sl.meter.at.x.toFixed(2)), y: Number(sl.meter.at.y.toFixed(2)) }, label: 'M' });
     }

@@ -1,3 +1,4 @@
+import { structuralDesign } from './structure';
 import { moduleLabel, moduleOf } from '../model/pvModule';
 import {
   BuildingProject,
@@ -153,22 +154,24 @@ export function calculateBOQ(project: BuildingProject): BOQReport {
   }
 
   // Substructure calculations
+  // Frame and foundations as designed (footings, ground beams, columns, beams), not by rule of thumb.
+  const st = structuralDesign(project);
+  const part = (...names: string[]) => st.quantities.filter((q) => names.includes(q.part)).reduce((a, q) => ({ concrete: a.concrete + q.concrete, steel: a.steel + q.steel, formwork: a.formwork + q.formwork }), { concrete: 0, steel: 0, formwork: 0 });
   const stripTrenchLen = ground
     ? ground.walls.filter((w) => w.isLoadBearing || w.isExterior).reduce((s, w) => s + wallLength(w), 0)
     : 45;
-  const padFootingCount = Math.max(totalColumns / project.levels.length, 6);
-  const excavationVol = stripTrenchLen * 0.65 * 0.95 + padFootingCount * 1.25 * 1.25 * 1.2;
-  const pccVol = stripTrenchLen * 0.65 * 0.1 + padFootingCount * 1.25 * 1.25 * 0.1;
-  const footingConcreteVol = stripTrenchLen * 0.55 * 0.3 + padFootingCount * 1.15 * 1.15 * 0.35;
+  const gbLen = st.groundBeams.reduce((a, b) => a + b.span, 0);
+  const excavationVol = st.raft ? st.raft.area * 1.1 * st.depth : st.footings.reduce((a, f) => a + (f.w + 0.6) * (f.d + 0.6) * st.depth, 0) + gbLen * 0.5 * 0.3;
+  const pccVol = st.raft ? st.raft.area * 1.05 * 0.05 : st.footings.reduce((a, f) => a + (f.w + 0.15) * (f.d + 0.15) * 0.075, 0) + gbLen * 0.35 * 0.05;
+  const footingConcreteVol = part('Footings', 'Ground beams', 'Raft slab', 'Foundation beams').concrete;
   const plinthWallVol = stripTrenchLen * 0.23 * 0.45;
 
-  const beamConcreteVol = totalBeamLen * 0.23 * 0.35;
+  const beamConcreteVol = part('Floor beams', 'Roof beams').concrete;
+  const cols = part('Columns', 'Column stumps').concrete;
+  if (cols) totalColVol = cols;
   const superConcreteVol = totalSlabVol + totalColVol + beamConcreteVol;
-  const rebarKg = footingConcreteVol * 85 + totalColVol * 145 + beamConcreteVol * 125 + totalSlabVol * 95;
-  const formworkM2 =
-    totalSlabVol / 0.15 +
-    totalBeamLen * (0.35 * 2 + 0.23) +
-    totalColumns * 4 * 0.3 * 3.0;
+  const rebarKg = st.quantities.reduce((a, q) => a + q.steel, 0) + (ground ? ground.rooms.reduce((a, r) => a + polygonArea(r.polygon), 0) : 0) * 2.54; // + R6@175 both ways in the ground slab
+  const formworkM2 = st.quantities.reduce((a, q) => a + q.formwork, 0);
 
   // Roof calculations
   const pitchRad = (project.roof.pitchDeg * Math.PI) / 180;
@@ -185,9 +188,9 @@ export function calculateBOQ(project: BuildingProject): BOQReport {
 
   // Division 01: Substructure
   add('01.01', '01 Substructure', 'Site Clearing, Levelling & Setting Out Grid', 'm²', footprintArea * 1.35, r.siteClearingPerM2);
-  add('01.02', '01 Substructure', 'Trench & Pad Footing Excavation (Depth 1.1m)', 'm³', excavationVol, r.excavationPerM3);
-  add('01.03', '01 Substructure', 'PCC 1:4:8 Lean Concrete Blinding (100mm)', 'm³', pccVol, r.pccBlindingPerM3);
-  add('01.04', '01 Substructure', 'RC C25 Strip & Pad Footings Concrete', 'm³', footingConcreteVol, r.footingConcretePerM3);
+  add('01.02', '01 Substructure', `Excavation for pad footings and ground beams (${st.depth.toFixed(2)} m)`, 'm³', excavationVol, r.excavationPerM3);
+  add('01.03', '01 Substructure', 'C16/20 blinding under pads and ground beams (75 / 50 mm)', 'm³', pccVol, r.pccBlindingPerM3);
+  add('01.04', '01 Substructure', st.raft ? 'RC raft and foundation beams' : 'RC pad footings and ground beams', 'm³', footingConcreteVol, r.footingConcretePerM3);
   add('01.05', '01 Substructure', 'Plinth Masonry & Anti-Termite DPC Membrane', 'm³', plinthWallVol, r.brickWallPerM3);
 
   const allWalls = project.levels.flatMap((l) => l.walls);

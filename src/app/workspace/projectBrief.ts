@@ -4,6 +4,8 @@
  */
 import { getSite, getDesignConfig, getHVACConfig, getRoofDrainageConfig, getSolarConfig, type BuildingProject } from '../../model/types';
 import { calculateBOQ } from '../../engine/boqCalculator';
+import { checkProject } from '../../engine/compliance';
+import { structuralDesign } from '../../engine/structure';
 import { computeTotalFloorArea, polygonArea, wallLength } from '../../engine/geometry';
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -37,6 +39,7 @@ export function projectBrief(model: BuildingProject) {
         return {
           name: r.name,
           use: r.category,
+          ...(r.attachedTo ? { attachedTo: l.rooms.find((q) => q.id === r.attachedTo)?.name } : {}),
           area_m2: r1(polygonArea(r.polygon)),
           x_m: `${r1(Math.min(...xs))}–${r1(Math.max(...xs))}`,
           y_m: `${r1(Math.min(...ys))}–${r1(Math.max(...ys))}`,
@@ -68,7 +71,18 @@ export function projectBrief(model: BuildingProject) {
     };
   });
 
+  const st = structuralDesign(model);
   return {
+    // Worked out by the standards engine (BS): facts to reason from, not to change by opinion.
+    standards: {
+      basis: 'BS 6399, BS 8110, BS 8004, BS EN 12056-3, Approved Documents B/F/K/M',
+      notMet: checkProject(model).filter((c) => c.status === 'fail').slice(0, 25).map((c) => `${c.item}: ${c.requirement}; ${c.actual} (${c.ref})${c.id ? ` [${c.id}]` : ''}`),
+      toReview: checkProject(model).filter((c) => c.status === 'review').slice(0, 20).map((c) => `${c.item}: ${c.actual} (${c.ref})${c.id ? ` [${c.id}]` : ''}`),
+      wind: `zone ${st.climate.zone}, Vb ${st.climate.vb} m/s, qs ${r2(st.wind.q)} kN/m2`,
+      rain_mm_per_h: st.climate.rainEaves,
+      foundations: `${st.footings.length} pads, largest ${Math.max(0, ...st.footings.map((f) => f.w))} m, bearing ${st.bearing} kN/m2`,
+      longestBeam_m: Math.max(0, ...st.beams.flat().map((b) => b.span)),
+    },
     project: { title: model.meta.title, client: model.meta.client, location: model.meta.location, currency: model.meta.currency, code: model.meta.projectCode },
     grossFloorArea_m2: r1(computeTotalFloorArea(model)),
     planAxes: 'x grows east, y grows south (plan north up); metres',

@@ -47,7 +47,10 @@ import {
   type SelectableElementKind,
   type SketchStroke,
 } from '../../model/types';
-import { autoGenerateStructuralGrid, autoPlaceStructuralColumns, uid } from '../../engine/geometry';
+import { uid } from '../../engine/geometry';
+import { movePanels } from '../../engine/solarMove';
+import { fixDoors, fixRain } from '../../engine/compliance';
+import { regenerateStructure } from '../../engine/structure';
 import { autoPopulateMEPForLevel } from '../../engine/mepEngine';
 import { convertSketchStrokesToBIM } from '../../ai/sketchRecognizer';
 import {
@@ -313,13 +316,13 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
 
   const syncEngineering = useCallback(() => {
     if (!model) return;
-    const next = structuredClone(model);
-    const solarOn = getSolarConfig(next).enabled;
-    const hvac = getHVACConfig(next);
-    next.levels = next.levels.map((l) => autoPopulateMEPForLevel({ ...l, columns: autoPlaceStructuralColumns(l) }, solarOn, hvac.enabled, hvac.ceilingFansEnabled));
-    next.grid = autoGenerateStructuralGrid(next.levels[0]);
+    const solarOn = getSolarConfig(model).enabled;
+    const hvac = getHVACConfig(model);
+    let next = regenerateStructure(structuredClone(model));
+    next = { ...next, levels: next.levels.map((l) => autoPopulateMEPForLevel(l, solarOn, hvac.enabled, hvac.ceilingFansEnabled)) };
+    next = fixRain(fixDoors(next));
     commit(next, { label: 'Regenerated structure & MEP' });
-    assistantRef.current?.log('Regenerate structure & MEP', 'Recalculated the column grid, footings, electrical and solar circuits, cooling units and plumbing.');
+    assistantRef.current?.log('Regenerate structure & MEP', 'Laid out columns, beams and footings to BS 8110 / BS 8004, handed the doors, sized the roof drainage, and recalculated electrical, cooling and plumbing.');
     toast('Structure and MEP regenerated');
   }, [model, commit]);
 
@@ -694,12 +697,7 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
           onSolarMove: (target, dx, dy) => {
             if (!model) return;
             const next = structuredClone(model);
-            const sv = getSolarConfig(next);
-            const r2 = (v: number) => Math.round(v * 100) / 100;
-            next.solar =
-              target.kind === 'array'
-                ? { ...sv, offsetX: r2((sv.offsetX ?? 0) + dx), offsetY: r2((sv.offsetY ?? 0) + dy) }
-                : { ...sv, panelOffsets: { ...(sv.panelOffsets ?? {}), [target.index]: { x: r2((sv.panelOffsets?.[target.index]?.x ?? 0) + dx), y: r2((sv.panelOffsets?.[target.index]?.y ?? 0) + dy) } } };
+            next.solar = movePanels(model, target.kind === 'array' ? 'array' : target.index, dx, dy);
             commit(next, { label: target.kind === 'array' ? 'Moved the solar array' : `Moved solar panel ${target.index + 1}` });
           },
           onPlaceAt: (def, hit, viewer) => {
@@ -723,6 +721,11 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
           },
         }}
         paperInfo={paperInfo}
+        onShow={(id, kind, lv) => {
+          setLevelIndex(lv);
+          navigate(`/p/${projectId}/plan`, { replace: true });
+          onSelect(id, kind);
+        }}
         placing={preview ? null : placing}
         onPlaced={(id, kind) => {
           // One click places one item; it is selected (rotate handle) but the Library stays open.

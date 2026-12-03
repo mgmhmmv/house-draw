@@ -5,6 +5,9 @@
  */
 import type { BuildingProject, FloorLevel, GateKind, PlotSide, Point2D } from '../../model/types';
 import { BOUNDARY_FINISHES, getSite, getSolarConfig, type BoundaryFinish } from '../../model/types';
+import { attachBath } from '../../engine/attachBath';
+import { fixFurniture } from '../../engine/compliance';
+import { layoutRooms, refreshServices } from '../../engine/roomLayout';
 import { uid } from '../../engine/geometry';
 import { ASSET_BY_ID, ASSETS, cleanSpec, registerCustomAssets } from '../drawing/assets/catalog';
 
@@ -13,6 +16,8 @@ export type EditOp =
   | { op: 'add_item'; asset: string; x: number; y: number; rotation?: number; width?: number; depth?: number; height?: number; level?: number }
   | { op: 'add_opening'; asset: string; wall_id: string; at?: number; width?: number; height?: number; sill?: number }
   | { op: 'add_wall'; x1: number; y1: number; x2: number; y2: number; thickness?: number; height?: number; exterior?: boolean; material?: string; level?: number }
+  | { op: 'set_rooms'; rooms: unknown; level?: number }
+  | { op: 'attach_bath'; id: string; to: string }
   | { op: 'move'; id: string; x?: number; y?: number; dx?: number; dy?: number; rotation?: number }
   | { op: 'resize'; id: string; width?: number; depth?: number; height?: number }
   | { op: 'set'; id: string; props: Record<string, unknown> }
@@ -65,7 +70,9 @@ const SETTABLE: Record<string, Record<string, (v: unknown) => unknown>> = {
     height: (v) => num(v, 0.3, 3.5),
     sillHeight: (v) => num(v, 0, 2.4),
     offset: (v) => num(v, 0.02, 0.98),
+    // Handing is the standards engine's; this is for when the user asks for it themselves.
     swingDirection: (v) => (v === 1 || v === -1 ? v : undefined),
+    hinge: (v) => (v === 'start' || v === 'end' ? v : undefined),
     label: (v) => (typeof v === 'string' ? v.slice(0, 12) : undefined),
     frameColor: (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined),
     finish: (v) => (typeof v === 'string' ? v.slice(0, 40) : undefined),
@@ -178,6 +185,23 @@ export function applyEdits(model: BuildingProject, ops: EditOp[]): EditResult {
           applied.push(`Added a wall`);
           break;
         }
+        case 'set_rooms': {
+          const i = next.levels.indexOf(level(e.level));
+          const r = layoutRooms(next, i, e.rooms);
+          Object.assign(next, r.next);
+          applied.push(...r.notes);
+          break;
+        }
+        case 'attach_bath': {
+          const r = attachBath(next, e.id, e.to);
+          const bath = r.levels.flatMap((l) => l.rooms).find((x) => x.id === e.id)!;
+          const bed = r.levels.flatMap((l) => l.rooms).find((x) => x.id === e.to)!;
+          // Furniture moves out of the new doorway.
+          const f = refreshServices(fixFurniture(r), r.levels.findIndex((l) => l.rooms.includes(bath)));
+          Object.assign(next, f);
+          applied.push(`Attached ${bath.name} to ${bed.name}`);
+          break;
+        }
         case 'move': {
           const f = find(next, e.id);
           if (!f) throw new Error(`no element ${e.id}`);
@@ -242,6 +266,7 @@ export function applyEdits(model: BuildingProject, ops: EditOp[]): EditResult {
               changed.push(k);
             }
           }
+          if (f.kind === 'opening' && (changed.includes('swingDirection') || changed.includes('hinge'))) target.swingLocked = true;
           if (!changed.length) throw new Error(`nothing valid to change on ${nameOf(f)}`);
           applied.push(`Changed ${nameOf(f)} (${changed.join(', ')})`);
           break;
@@ -265,6 +290,8 @@ export function applyEdits(model: BuildingProject, ops: EditOp[]): EditResult {
           if (num(p.pitchDeg, 1, 60) !== undefined) r.pitchDeg = num(p.pitchDeg, 1, 60)!;
           if (num(p.overhang, 0, 2) !== undefined) r.overhang = num(p.overhang, 0, 2)!;
           if (typeof p.material === 'string') r.material = p.material as never;
+          if (['garden_redirect', 'harvesting_tank', 'underground_cistern', 'soakaway_pit', 'municipal_storm'].includes(p.rainwater as string)) r.waterCollectionMode = p.rainwater as never;
+          if (num(p.rainwaterTankLitres, 500, 20000) !== undefined) r.harvestingTankLiters = num(p.rainwaterTankLitres, 500, 20000)!;
           if (num(p.parapetHeight, 0, 2) !== undefined) r.parapetHeight = num(p.parapetHeight, 0, 2)!;
           applied.push('Changed the roof');
           break;

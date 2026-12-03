@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BuildingProject } from '../../model/types';
 import { api, ApiError, type Project, type VersionSource } from '../lib/api';
+import { solarAfterEdit } from '../../engine/solarEquipment';
+import { handNewDoors } from '../../engine/compliance';
 import { describeChange } from './describeChange';
 import { cleanSpec, registerCustomAssets } from '../drawing/assets/catalog';
 
@@ -178,8 +180,11 @@ export function useProjectDoc(projectId: string) {
 
   /** Record a change. Every edit goes through here so it can be undone, saved and restored. */
   const commit = useCallback(
-    (next: BuildingProject, opts?: CommitOptions) => {
+    (edited: BuildingProject, opts?: CommitOptions) => {
       const prev = modelRef.current;
+      // A new door, however it was added, is handed by the standards engine.
+      // Switching solar on or off places or removes its inverter and battery.
+      const next = prev && opts?.source !== 'restore' ? solarAfterEdit(prev, handNewDoors(prev, edited)) : edited;
       if (prev) pastRef.current = [...pastRef.current.slice(-HISTORY_LIMIT + 1), prev];
       futureRef.current = [];
       bump();

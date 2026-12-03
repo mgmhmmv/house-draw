@@ -55,7 +55,7 @@ export function furnitureObject(f: FurnitureItem, levelElevation: number, mats: 
 
 /** The library model shown for a service point (AC, fan, light), or null if it has none. */
 export function mepAsset(n: MEPNode): AssetDef | undefined {
-  const id = n.model ?? MEP_DEFAULT_ASSET[n.kind];
+  const id = n.model ?? (n.label === 'EF' ? 'exhaust_fan' : MEP_DEFAULT_ASSET[n.kind]);
   return id ? ASSET_BY_ID.get(id) : undefined;
 }
 
