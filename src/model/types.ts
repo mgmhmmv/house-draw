@@ -789,6 +789,14 @@ export interface SiteConfig {
   boundaryFinish: BoundaryFinish;
   /** Wall colour (paint or a tint over the finish). */
   boundaryColor?: string;
+  /** Roads along the plot (for the site and location plans); unknown widths are assumed. */
+  roads?: { side: PlotSide; width: number; name?: string; assumed?: boolean }[];
+  /** Buildings on the neighbouring plots; unknown heights are assumed. */
+  neighbours?: { side: PlotSide; storeys: number; height: number; assumed?: boolean }[];
+  /** Registry plot number, when known. */
+  plotNumber?: string;
+  /** Garbage storage area in the plot (plan metres); placed automatically when not set. */
+  garbage?: { x: number; y: number; w: number; d: number };
 }
 
 /** The site with defaults; a project made before sites existed gets a plot round the building. */
@@ -869,6 +877,7 @@ export function getHVACConfig(project: BuildingProject): HVACConfig {
 }
 
 export type ActiveSheetId =
+  | 'A-100' // Location and site plans
   | 'A-101' // Floor Plan + Sketch
   | '3D-VIEW' // Interactive 3D Render / Clay / X-Ray
   | 'A-201' // 4 Elevations (N, S, E, W)

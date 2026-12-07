@@ -15,6 +15,7 @@ import { sewerLayout } from '../drawing/plan/sheetPlans';
 import { getSolarConfig, getRoofDrainageConfig, getRoofStructure, ROOF_STRUCTURE_META } from '../../model/types';
 
 const SHEET_META: Record<string, { title: string; discipline: string; north: boolean }> = {
+  'A-100': { title: 'Location & site plan', discipline: 'Architectural', north: true },
   'A-101': { title: 'Floor plan', discipline: 'Architectural', north: true },
   '3D-VIEW': { title: '3D view', discipline: 'Architectural', north: false },
   'A-201': { title: 'Elevations', discipline: 'Architectural', north: false },
@@ -71,14 +72,17 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
         { sym: 'window', label: 'Window' },
         { sym: 'ring', color: '#1A1917', tag: 'D1', label: 'Door mark (see door schedule)' },
         { sym: 'mark', tag: 'W1', label: 'Window mark (see window schedule)' },
-        { sym: 'room', label: 'Room name and floor area (m²)' },
+        { sym: 'room', label: 'Room name, floor area (m²) and clear size (mm)' },
         dims,
       ];
       if (level.columns.length) out.push({ sym: 'column', label: 'Reinforced concrete column' });
       if (level.mepNodes.some((n) => n.model || n.kind === 'ac_split' || n.kind === 'ceiling_fan')) out.push({ sym: 'dashed', color: '#8A857D', label: 'Overhead fitting (AC unit, fan, light), dashed' });
       const power: [string, string, string][] = [['utility_meter', 'M', 'Electricity meter'], ['mdb', 'DB', 'Main distribution board'], ['solar_inv', 'INV', 'Solar inverter']];
       for (const [kind, tag, label] of power) if (level.mepNodes.some((n) => n.kind === kind && (kind !== 'mdb' || level.index === 0 || !n.label || /^MDB(-1)?$/i.test(n.label.trim())))) out.push({ sym: 'chip', tag, color: '#B42318', label: `${label}, marked on the plan` });
-      if (model.sections.length) out.push({ sym: 'section', tag: model.sections[0].label?.[0] ?? 'A', label: 'Section line and mark, see sections sheet A-301' });
+      out.push({ sym: 'bubble', tag: 'A', label: 'Grid line, as on the structural drawings' });
+      out.push({ sym: 'section', tag: 'A', label: 'Section line and mark, see sections sheet A-301' });
+      out.push({ sym: 'ring', color: '#1A1917', tag: 'S', label: 'Elevation mark, see elevations sheet A-201' });
+      if (level.mepNodes.some((n) => n.label === 'EF')) out.push({ sym: 'line', color: MEP_COLOR.hvac, dash: '1.6 1', label: 'Mechanical ventilation: extract fan, duct to outside' });
       return out;
     }
     case 'S-101':
@@ -97,6 +101,7 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
         { sym: 'arrow', tag: `${model.roof.pitchDeg}°`, label: 'Roof falls in the direction of the arrow, at the pitch shown' },
         { sym: 'dashed', color: '#8A857D', label: 'External walls below the roof, dashed' },
         { sym: 'datum', tag: 'RIDGE', label: 'Levels in metres above natural ground' },
+        { sym: 'bubble', tag: 'A', label: 'Grid line, as on the structural drawings' },
       ];
       if (getRoofDrainageConfig(model.roof).gutterEnabled && model.roof.type !== 'flat') {
         out.push({ sym: 'line', color: '#57534E', weight: 0.7, label: 'Gutter along the eaves' });
@@ -178,9 +183,9 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
 const INK_HEX = '#1A1917';
 
 /** Sheets that have a drawing worth printing, in set order. */
-export const PRINTABLE = ['A-101', 'R-101', 'A-201', 'A-301', 'S-101', 'S-201', 'M-101', 'D-101', 'E-101', 'P-101', '3D-VIEW'];
+export const PRINTABLE = ['A-100', 'A-101', 'R-101', 'A-201', 'A-301', 'S-101', 'S-201', 'M-101', 'D-101', 'E-101', 'P-101', '3D-VIEW'];
 /** Sheets drawn on paper in the app (plans at true scale, elevations and sections). */
-export const PAPER_SHEETS = ['A-101', 'S-101', 'S-201', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101'];
+export const PAPER_SHEETS = ['A-100', 'A-101', 'S-101', 'S-201', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101'];
 /** Plans with one sheet per level. */
 export const PER_LEVEL = ['A-101', 'S-101', 'M-101', 'D-101'];
 

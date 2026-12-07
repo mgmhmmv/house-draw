@@ -10,6 +10,7 @@ import { HvacSheet } from '../sheets/HvacSheet';
 import { PlumbingSheet } from '../sheets/PlumbingSheet';
 import { BoqSheet } from '../sheets/BoqSheet';
 import { StructuralSheet } from '../sheets/StructuralSheet';
+import { SiteSheet } from '../sheets/SiteSheet';
 import { StandardsSheet } from '../sheets/StandardsSheet';
 import { BillingSheet } from '../sheets/BillingSheet';
 import type { SheetId } from './sheets';
@@ -60,6 +61,9 @@ export function SheetView(p: Props) {
       break;
     case 'P-101':
       view = <PlumbingSheet model={p.model} paperInfo={p.paperInfo} />;
+      break;
+    case 'A-100':
+      view = <SiteSheet model={p.model} paperInfo={p.paperInfo} />;
       break;
     case 'S-201':
       view = <StructuralSheet model={p.model} paperInfo={p.paperInfo} />;

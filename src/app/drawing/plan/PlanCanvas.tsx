@@ -28,6 +28,8 @@ import { doorKeepClear } from '../../../engine/doors';
 import { stairGeometry } from '../../../engine/stairs';
 import { structuralDesign } from '../../../engine/structure';
 import { siteLayout } from '../model3d/site';
+import { buildFrame } from '../model3d/faces';
+import { defaultSections } from '../model3d/project';
 import { buildPlanGeometry, dimensionChains, fmtMM, nearestWall, openingSymbol, placeRoomTag, roomTag, wallFrame, along, type Vec } from './kernel';
 
 type Mode = 'plan' | 'structure' | 'mep' | 'roof' | 'sewage';
@@ -142,7 +144,8 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
     return level.rooms.map((r) => {
       const t = roomTag(r);
       const sc = Math.min(1, Math.max(0.65, t.room_w / 2.6));
-      return { ...t, at: placeRoomTag(t, blocks, Math.max(r.name.length * TEXT.roomName * sc * 0.62, 0.8) + 0.08, TEXT.roomName * sc + TEXT.roomArea * sc * 1.6) };
+      const size = clearSize(r, level.walls);
+      return { ...t, size, at: placeRoomTag(t, blocks, Math.max(r.name.length * TEXT.roomName * sc * 0.62, 0.8) + 0.08, TEXT.roomName * sc + TEXT.roomArea * sc * (size ? 2.9 : 1.6)) };
     });
   }, [level, levelIndex, model.levels]);
   const chains = useMemo(() => (mode === 'plan' ? dimensionChains(level, geo, model.site ? siteLayout(model).plot : null) : []), [mode, level, geo, model]);
@@ -688,8 +691,13 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
   const cursor = readOnly ? 'grab' : p.placing ? 'copy' : p.tool === 'select' ? (drag.current?.kind === 'pan' ? 'grabbing' : 'default') : 'crosshair';
   const ghost = p.placing && hover ? placementAt(hover) : null;
 
+  const roofBounds = useMemo(() => (mode === 'roof' ? buildFrame(model).bounds : geo.bounds), [mode, model, geo.bounds]);
   const world = mode === 'roof' ? (
-    <RoofPlan model={model} k={kText} movable={!print} active={drag.current?.kind === 'panel' && drag.current.next ? drag.current.target : null} bad={drag.current?.kind === 'panel' && draft ? badPanels(draft) : undefined} />
+    <>
+      <RoofPlan model={model} k={kText} movable={!print} active={drag.current?.kind === 'panel' && drag.current.next ? drag.current.target : null} bad={drag.current?.kind === 'panel' && draft ? badPanels(draft) : undefined} />
+      {/* Grid lines, lettered above and left of the roof (dimensions and notes take the other sides). */}
+      <Grid model={model} bounds={roofBounds} k={print || layout ? 1e6 : k} ext={0.9} ends="start" />
+    </>
   ) : (
     <>
           {p.traceImageUrl && !layout && (
@@ -725,7 +733,7 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
           </g>
 
           {/* Structural grid */}
-          {mode === 'structure' && <Grid model={model} bounds={geo.bounds} k={print || layout ? 1e6 : k} />}
+          {(mode === 'structure' || mode === 'plan') && <Grid model={model} bounds={geo.bounds} k={print || layout ? 1e6 : k} ext={mode === 'plan' ? 2.6 : 1.6} />}
 
           {/* Furniture & fixtures */}
           {mode === 'plan' && (
@@ -884,6 +892,12 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
                   <text x={t.at.x} y={t.at.y + areaSize * 1.25} fontSize={areaSize} fill={INK_3} style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {t.area.toFixed(1)} m²
                   </text>
+                  {/* Clear size between wall faces, where it fits. */}
+                  {t.size && `${fmtMM(t.size.w)} × ${fmtMM(t.size.d)}`.length * areaSize * 0.56 < t.room_w * 1.05 && (
+                    <text x={t.at.x} y={t.at.y + areaSize * 2.5} fontSize={areaSize * 0.92} fill={INK_2} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {fmtMM(t.size.w)} × {fmtMM(t.size.d)}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -895,7 +909,16 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
 
           {/* Section markers */}
           {mode === 'plan' && <PowerMarks level={level} tags={tags} kText={kText} />}
-          {mode === 'plan' && model.sections.map((s) => <SectionMark key={s.id} s={s} k={print || layout ? 1e6 : k} />)}
+          {mode === 'plan' &&
+            defaultSections(model).map((s) => {
+              // Marks out past the dimension strings, clear of the plan.
+              const L = Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y) || 1;
+              const u = { x: (s.end.x - s.start.x) / L, y: (s.end.y - s.start.y) / L };
+              const e = { ...s, start: { x: s.start.x - u.x * 3.2, y: s.start.y - u.y * 3.2 }, end: { x: s.end.x + u.x * 3.2, y: s.end.y + u.y * 3.2 } };
+              return <SectionMark key={s.id} s={e} k={print || layout ? 1e6 : k} />;
+            })}
+          {mode === 'plan' && <ElevationMarks bounds={geo.bounds} xs={model.grid.xAxes.map((a) => a.coord)} ys={model.grid.yAxes.map((a) => a.coord)} />}
+          {mode === 'plan' && <MechVent level={level} />}
 
           {/* Selection */}
           {!readOnly && <Selection model={model} level={level} geoFrames={geo.frames} selectedId={sel} k={k} />}
@@ -1225,16 +1248,15 @@ function DimChainView({ c, k }: { c: ReturnType<typeof dimensionChains>[number];
   );
 }
 
-function Grid({ model, bounds, k }: { model: BuildingProject; bounds: { minX: number; minY: number; maxX: number; maxY: number }; k: number }) {
-  const ext = 1.6;
+function Grid({ model, bounds, k, ext = 1.6, ends = 'both' }: { model: BuildingProject; bounds: { minX: number; minY: number; maxX: number; maxY: number }; k: number; ext?: number; ends?: 'both' | 'start' }) {
   const r = 0.28;
   const showText = TEXT.bubble * k >= 6;
   return (
     <g pointerEvents="none">
       {model.grid.xAxes.map((a) => (
         <g key={`x${a.label}`}>
-          <line x1={a.coord} y1={bounds.minY - ext} x2={a.coord} y2={bounds.maxY + ext} stroke={INK_3} strokeWidth={WEIGHT.hair} strokeDasharray="10 3 2 3" vectorEffect={NS} />
-          {[bounds.minY - ext - r, bounds.maxY + ext + r].map((y, i) => (
+          <line x1={a.coord} y1={bounds.minY - ext} x2={a.coord} y2={ends === 'both' ? bounds.maxY + ext : bounds.maxY} stroke={INK_3} strokeWidth={WEIGHT.hair} strokeDasharray="10 3 2 3" vectorEffect={NS} />
+          {(ends === 'both' ? [bounds.minY - ext - r, bounds.maxY + ext + r] : [bounds.minY - ext - r]).map((y, i) => (
             <g key={i}>
               <circle cx={a.coord} cy={y} r={r} fill="#fff" stroke={INK_2} strokeWidth={WEIGHT.light} vectorEffect={NS} />
               {showText && (
@@ -1248,8 +1270,8 @@ function Grid({ model, bounds, k }: { model: BuildingProject; bounds: { minX: nu
       ))}
       {model.grid.yAxes.map((a) => (
         <g key={`y${a.label}`}>
-          <line x1={bounds.minX - ext} y1={a.coord} x2={bounds.maxX + ext} y2={a.coord} stroke={INK_3} strokeWidth={WEIGHT.hair} strokeDasharray="10 3 2 3" vectorEffect={NS} />
-          {[bounds.minX - ext - r, bounds.maxX + ext + r].map((x, i) => (
+          <line x1={bounds.minX - ext} y1={a.coord} x2={ends === 'both' ? bounds.maxX + ext : bounds.maxX} y2={a.coord} stroke={INK_3} strokeWidth={WEIGHT.hair} strokeDasharray="10 3 2 3" vectorEffect={NS} />
+          {(ends === 'both' ? [bounds.minX - ext - r, bounds.maxX + ext + r] : [bounds.minX - ext - r]).map((x, i) => (
             <g key={i}>
               <circle cx={x} cy={a.coord} r={r} fill="#fff" stroke={INK_2} strokeWidth={WEIGHT.light} vectorEffect={NS} />
               {showText && (
@@ -1311,7 +1333,7 @@ function PowerMarks({ level, tags, kText }: { level: FloorLevel; tags: ReturnTyp
     const nameSize = Math.max(TEXT.roomName * scale, 11 / kText);
     const areaSize = Math.max(TEXT.roomArea * scale, 9.5 / kText);
     const w = Math.max(t.room.name.length * nameSize * 0.62, 7 * areaSize * 0.55) + 0.1;
-    return { x0: t.at.x - w / 2, x1: t.at.x + w / 2, y0: t.at.y - nameSize * 1.1, y1: t.at.y + areaSize * 1.6 };
+    return { x0: t.at.x - w / 2, x1: t.at.x + w / 2, y0: t.at.y - nameSize * 1.1, y1: t.at.y + areaSize * 2.9 };
   });
   // A tag stays on its own side of the walls: in the point's room, or outside the building.
   const roomOf = (x: number, y: number) =>
@@ -1344,6 +1366,137 @@ function PowerMarks({ level, tags, kText }: { level: FloorLevel; tags: ReturnTyp
             <rect x={cx - w / 2} y={cy - H / 2} width={w} height={H} rx={0.05} fill={POWER_MARK} />
             <text x={cx} y={cy + 0.06} textAnchor="middle" fontSize={0.17} fontWeight={700} fill="#fff">
               {text}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+/** Clear size of a rectangular room between wall faces (null for other shapes). */
+function clearSize(r: FloorLevel['rooms'][number], walls: FloorLevel['walls']) {
+  const q = r.polygon;
+  if (q.length !== 4) return null;
+  const xs = q.map((p) => p.x);
+  const ys = q.map((p) => p.y);
+  const x0 = Math.min(...xs);
+  const x1 = Math.max(...xs);
+  const y0 = Math.min(...ys);
+  const y1 = Math.max(...ys);
+  if (!q.every((p) => (Math.abs(p.x - x0) < 0.01 || Math.abs(p.x - x1) < 0.01) && (Math.abs(p.y - y0) < 0.01 || Math.abs(p.y - y1) < 0.01))) return null;
+  // Half the thickness of the wall on each side (none where the room is open).
+  const half = (vertical: boolean, c: number, a: number, b: number) => {
+    const w = walls.find((w) => {
+      const along = vertical ? Math.abs(w.start.x - c) < 0.02 && Math.abs(w.end.x - c) < 0.02 : Math.abs(w.start.y - c) < 0.02 && Math.abs(w.end.y - c) < 0.02;
+      if (!along) return false;
+      const lo = Math.min(vertical ? w.start.y : w.start.x, vertical ? w.end.y : w.end.x);
+      const hi = Math.max(vertical ? w.start.y : w.start.x, vertical ? w.end.y : w.end.x);
+      return Math.min(hi, b) - Math.max(lo, a) > (b - a) * 0.5;
+    });
+    return w ? w.thickness / 2 : 0;
+  };
+  return {
+    w: x1 - x0 - half(true, x0, y0, y1) - half(true, x1, y0, y1),
+    d: y1 - y0 - half(false, y0, x0, x1) - half(false, y1, x0, x1),
+  };
+}
+
+/** Elevation marks: an arrow at each side pointing at the facade, named for its elevation (sheet A-201). */
+function ElevationMarks({ bounds, xs, ys }: { bounds: { minX: number; minY: number; maxX: number; maxY: number }; xs: number[]; ys: number[] }) {
+  const off = 4.1;
+  // A quarter of the way along each side, in the widest gap between grid lines there.
+  const between = (lo: number, hi: number, axes: number[], at: number) => {
+    const cuts = [lo, ...axes.filter((a) => a > lo && a < hi).sort((a, b) => a - b), hi];
+    let best = { c: at, gap: -1 };
+    for (let i = 1; i < cuts.length; i++) {
+      const c = (cuts[i - 1] + cuts[i]) / 2;
+      const gap = cuts[i] - cuts[i - 1] - Math.abs(c - at) * 0.5;
+      if (gap > best.gap) best = { c, gap };
+    }
+    return best.c;
+  };
+  const cx = between(bounds.minX, bounds.maxX, xs, bounds.minX + (bounds.maxX - bounds.minX) * 0.3);
+  const cy = between(bounds.minY, bounds.maxY, ys, bounds.minY + (bounds.maxY - bounds.minY) * 0.3);
+  const marks = [
+    { k: 'N', x: cx, y: bounds.minY - off, dx: 0, dy: 1 },
+    { k: 'S', x: cx, y: bounds.maxY + off, dx: 0, dy: -1 },
+    { k: 'W', x: bounds.minX - off, y: cy, dx: 1, dy: 0 },
+    { k: 'E', x: bounds.maxX + off, y: cy, dx: -1, dy: 0 },
+  ];
+  const r = 0.34;
+  return (
+    <g pointerEvents="none">
+      {marks.map((m) => {
+        const tip = { x: m.x + m.dx * r * 1.9, y: m.y + m.dy * r * 1.9 };
+        const nx = -m.dy;
+        const ny = m.dx;
+        return (
+          <g key={m.k}>
+            <path d={`M${tip.x} ${tip.y}L${m.x + nx * r * 0.95} ${m.y + ny * r * 0.95}L${m.x - nx * r * 0.95} ${m.y - ny * r * 0.95}Z`} fill={INK} />
+            <circle cx={m.x} cy={m.y} r={r} fill="#fff" stroke={INK} strokeWidth={WEIGHT.medium} vectorEffect={NS} />
+            <line x1={m.x - r} y1={m.y} x2={m.x + r} y2={m.y} stroke={INK} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
+            <text x={m.x} y={m.y - 0.07} textAnchor="middle" fontSize={0.2} fontWeight={700} fill={INK}>
+              {m.k}
+            </text>
+            <text x={m.x} y={m.y + 0.22} textAnchor="middle" fontSize={0.12} fill={INK_2}>
+              A-201
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+/** Mechanical ventilation: from each extract fan, a dashed duct to the nearest outside wall and out. */
+function MechVent({ level }: { level: FloorLevel }) {
+  const fans = level.mepNodes.filter((n) => n.label === 'EF');
+  const ext = level.walls.filter((w) => w.isExterior);
+  if (!fans.length || !ext.length) return null;
+  return (
+    <g pointerEvents="none">
+      {fans.map((f) => {
+        let best: { p: Vec; n: Vec; d: number; t: number } | null = null;
+        for (const w of ext) {
+          const dx = w.end.x - w.start.x;
+          const dy = w.end.y - w.start.y;
+          const L = Math.hypot(dx, dy) || 1;
+          const u = Math.max(0, Math.min(1, ((f.position.x - w.start.x) * dx + (f.position.y - w.start.y) * dy) / (L * L)));
+          const p = { x: w.start.x + dx * u, y: w.start.y + dy * u };
+          const d = Math.hypot(f.position.x - p.x, f.position.y - p.y);
+          // Outward normal: away from the fan.
+          let n = { x: -dy / L, y: dx / L };
+          if ((f.position.x - p.x) * n.x + (f.position.y - p.y) * n.y > 0) n = { x: -n.x, y: -n.y };
+          if (!best || d < best.d) best = { p, n, d, t: w.thickness };
+        }
+        if (!best) return null;
+        const { p, n, t } = best;
+        const out = { x: p.x + n.x * (t / 2 + 0.45), y: p.y + n.y * (t / 2 + 0.45) };
+        const vertical = Math.abs(n.x) > Math.abs(n.y);
+        const lx = out.x + n.x * 0.12;
+        const ly = out.y + n.y * 0.12;
+        const tsize = 0.13;
+        return (
+          <g key={f.id}>
+            <rect x={f.position.x - 0.14} y={f.position.y - 0.14} width={0.28} height={0.28} fill="#fff" stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.light} vectorEffect={NS} />
+            <line x1={f.position.x - 0.1} y1={f.position.y - 0.1} x2={f.position.x + 0.1} y2={f.position.y + 0.1} stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
+            <line x1={f.position.x + 0.1} y1={f.position.y - 0.1} x2={f.position.x - 0.1} y2={f.position.y + 0.1} stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
+            <polyline points={`${f.position.x},${f.position.y} ${p.x},${p.y} ${out.x},${out.y}`} fill="none" stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.medium} strokeDasharray="4 2.5" vectorEffect={NS} />
+            <path d={`M${out.x + n.x * 0.16} ${out.y + n.y * 0.16}L${out.x - n.y * 0.09} ${out.y + n.x * 0.09}L${out.x + n.y * 0.09} ${out.y - n.x * 0.09}Z`} fill={MEP_COLOR.hvac} />
+            <text
+              x={lx}
+              y={ly}
+              transform={vertical ? `rotate(-90 ${lx} ${ly})` : undefined}
+              dx={vertical ? 0 : 0}
+              dy={vertical ? (n.x > 0 ? tsize * 1.1 : -tsize * 0.35) : n.y > 0 ? tsize * 1.1 : -tsize * 0.35}
+              textAnchor="middle"
+              fontSize={tsize}
+              fontWeight={700}
+              fill={MEP_COLOR.hvac}
+              letterSpacing={0.01}
+            >
+              MECHANICAL VENTILATION
             </text>
           </g>
         );

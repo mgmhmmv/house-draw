@@ -1,4 +1,4 @@
-import { Box, Building, Calculator, Receipt, Droplets, Fan, Grid3x3, Home, LayoutDashboard, Layers, PlugZap, Scissors, ShieldCheck, Columns3, Waves, type LucideIcon } from 'lucide-react';
+import { Map as MapIcon, Box, Building, Calculator, Receipt, Droplets, Fan, Grid3x3, Home, LayoutDashboard, Layers, PlugZap, Scissors, ShieldCheck, Columns3, Waves, type LucideIcon } from 'lucide-react';
 import type { ActiveSheetId } from '../../model/types';
 
 /** Drawing sheets come from the model; Billing is the one sheet that is not a drawing. */
@@ -24,6 +24,7 @@ export const SHEET_GROUPS: { label: string; sheets: SheetDef[] }[] = [
   {
     label: 'Design',
     sheets: [
+      { id: 'A-100', slug: 'site', name: 'Location & site plan', short: 'Site', code: 'A-100', icon: MapIcon },
       { id: 'A-101', slug: 'plan', name: 'Floor plan', short: 'Plan', code: 'A-101', icon: LayoutDashboard, plan: true },
       { id: 'R-101', slug: 'roof', name: 'Roof plan', short: 'Roof', code: 'A-102', icon: Home, paperOnly: true },
       { id: '3D-VIEW', slug: '3d', name: '3D model', short: '3D', code: '3D', icon: Box },
