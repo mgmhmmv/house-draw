@@ -789,14 +789,39 @@ export interface SiteConfig {
   boundaryFinish: BoundaryFinish;
   /** Wall colour (paint or a tint over the finish). */
   boundaryColor?: string;
-  /** Roads along the plot (for the site and location plans); unknown widths are assumed. */
-  roads?: { side: PlotSide; width: number; name?: string; assumed?: boolean }[];
-  /** Buildings on the neighbouring plots; unknown heights are assumed. */
-  neighbours?: { side: PlotSide; storeys: number; height: number; assumed?: boolean }[];
+  /** Roads along the plot (for the site and location plans); unknown widths are assumed. `basis` says where a width came from. */
+  roads?: { side: PlotSide; width: number; name?: string; assumed?: boolean; basis?: 'map' | 'tagged' | 'drawn' }[];
+  /** Buildings on the neighbouring plots; unknown heights are assumed. Storeys 0 = no building mapped there. */
+  neighbours?: { side: PlotSide; storeys: number; height: number; assumed?: boolean; basis?: 'map' }[];
+  /** Where the plot is on the map, and what is around it (from the map picker). */
+  geo?: SiteGeo;
   /** Registry plot number, when known. */
   plotNumber?: string;
   /** Garbage storage area in the plot (plan metres); placed automatically when not set. */
   garbage?: { x: number; y: number; w: number; d: number };
+}
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+/** The plot on the map: picked point, surveyed or drawn corners, and the roads and buildings around it. */
+export interface SiteGeo {
+  center: LatLng;
+  zoom?: number;
+  /** Plot corners, in order (drawn on the satellite view or found on OpenStreetMap). */
+  plot?: LatLng[];
+  plotSource?: 'osm' | 'drawn';
+  /** Road centrelines; width in metres when tagged or entered. */
+  roads: { id: string; pts: LatLng[]; width?: number; name?: string; kind?: string; source: 'osm' | 'drawn' }[];
+  /** Building outlines nearby (OpenStreetMap). */
+  buildings: { pts: LatLng[]; levels?: number; height?: number }[];
+  /** Whether roads and buildings were looked up on OpenStreetMap (so a missing building means none is mapped). */
+  osm?: boolean;
+  /** Clockwise angle from plan up to true north, degrees. */
+  northDeg: number;
+  /** Quarter turns applied to fit the surveyed plot to the drawn one (0–3). */
+  turn?: number;
 }
 
 /** The site with defaults; a project made before sites existed gets a plot round the building. */
@@ -836,6 +861,11 @@ export function getSite(project: BuildingProject): SiteConfig {
     meterAtGate: s.meterAtGate ?? false,
     boundaryFinish: s.boundaryFinish ?? 'painted_render',
     boundaryColor: s.boundaryColor,
+    roads: s.roads,
+    neighbours: s.neighbours,
+    plotNumber: s.plotNumber,
+    garbage: s.garbage,
+    geo: s.geo,
   };
 }
 

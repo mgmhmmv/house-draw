@@ -11,6 +11,7 @@ import { siteLayout } from '../../drawing/model3d/site';
 import { buildFrame } from '../../drawing/model3d/faces';
 import { DRAWING_AREA, SCALES, type LegendEntry } from '../../../export/sheet';
 import { dataBox, INK, INK2, INK3, L, RECT, T, TW } from './svg';
+import { geoFrame, KIND_WIDTH, type XY } from '../../../model/siteGeo';
 import type { DrawnPage } from './electrical';
 
 const A = DRAWING_AREA;
@@ -33,13 +34,15 @@ export interface SiteFacts {
   footprint: Box & { area: number };
   openArea: number;
   floorArea: number;
-  roads: { side: PlotSide; width: number; name?: string; assumed: boolean }[];
-  neighbours: { side: PlotSide; storeys: number; height: number; assumed: boolean }[];
+  roads: { side: PlotSide; width: number; name?: string; assumed: boolean; basis?: string }[];
+  neighbours: { side: PlotSide; storeys: number; height: number; assumed: boolean; basis?: string }[];
   garbage: { x: number; y: number; w: number; d: number; area: number; required: number; mandatory: boolean; placed: boolean };
   eave: Box;
   ridge: number;
   plotNumber: string | null;
   location: string;
+  /** Where the plot is (the map pin), when located. */
+  coords: { lat: number; lng: number } | null;
   assumptions: string[];
 }
 
@@ -58,18 +61,31 @@ export function siteFacts(model: BuildingProject): SiteFacts {
   const assumptions: string[] = [];
 
   const gateSides = [...new Set(s.gates.map((g) => g.side))];
-  const roads = s.roads?.length
+  const roads: SiteFacts['roads'] = s.roads?.length
     ? s.roads.map((r) => ({ ...r, assumed: !!r.assumed }))
     : (gateSides.length ? gateSides : (['S'] as PlotSide[])).map((side) => ({ side, width: ASSUMED_ROAD_WIDTH, assumed: true }));
-  for (const r of roads.filter((x) => x.assumed)) assumptions.push(`Road on the ${SIDE_NAME[r.side]} side taken as ${r.width.toFixed(1)} m wide (not surveyed).`);
+  for (const r of roads.filter((x) => x.assumed))
+    assumptions.push(
+      r.basis === 'map'
+        ? `Road on the ${SIDE_NAME[r.side]} side measured as ${r.width.toFixed(1)} m wide from the satellite map and OpenStreetMap (not surveyed).`
+        : `Road on the ${SIDE_NAME[r.side]} side taken as ${r.width.toFixed(1)} m wide (not surveyed).`
+    );
   const roadSides = new Set(roads.map((r) => r.side));
-  const neighbours = s.neighbours?.length
+  const neighbours: SiteFacts['neighbours'] = s.neighbours?.length
     ? s.neighbours.map((n) => ({ ...n, assumed: !!n.assumed }))
     : SIDES.filter((x) => !roadSides.has(x)).map((side) => ({ side, ...ASSUMED_NEIGHBOUR, assumed: true }));
   const assumedN = neighbours.filter((n) => n.assumed);
+  const sidesTxt = (l: { side: PlotSide }[]) => `${l.map((n) => SIDE_NAME[n.side]).join(', ')} side${l.length > 1 ? 's' : ''}`;
   if (assumedN.length)
-    assumptions.push(`Buildings on the ${assumedN.map((n) => SIDE_NAME[n.side]).join(', ')} side${assumedN.length > 1 ? 's' : ''} taken as ${ASSUMED_NEIGHBOUR.storeys} storey, about ${ASSUMED_NEIGHBOUR.height.toFixed(1)} m high (not surveyed).`);
-  if (!s.plotNumber) assumptions.push('Plot number and the plot’s position in its block to be confirmed from the land registry plan; the location plan is schematic.');
+    assumptions.push(
+      assumedN.every((n) => n.basis === 'map')
+        ? `Buildings on the ${sidesTxt(assumedN)} are on the map without their height: taken as ${assumedN[0].storeys} storey, about ${assumedN[0].height.toFixed(1)} m high (not surveyed).`
+        : `Buildings on the ${sidesTxt(assumedN)} taken as ${ASSUMED_NEIGHBOUR.storeys} storey, about ${ASSUMED_NEIGHBOUR.height.toFixed(1)} m high (not surveyed).`
+    );
+  const emptyN = neighbours.filter((n) => n.storeys === 0);
+  if (emptyN.length) assumptions.push(`No building is mapped on the ${sidesTxt(emptyN)} (OpenStreetMap); confirm on site.`);
+  if (s.geo && s.geo.plotSource !== 'osm' && s.geo.plot) assumptions.push('Plot outline traced on the satellite image; confirm against the land registry plan.');
+  if (!s.plotNumber) assumptions.push(s.geo ? 'Plot number to be confirmed from the land registry plan.' : 'Plot number and the plot’s position in its block to be confirmed from the land registry plan; the location plan is schematic.');
 
   // Garbage store: on the road side, in the corner away from the gate, clear of the building.
   const required = GARBAGE_SHARE * fpArea;
@@ -112,6 +128,7 @@ export function siteFacts(model: BuildingProject): SiteFacts {
     ridge: frame.ridgeZ,
     plotNumber: s.plotNumber ?? null,
     location: model.meta.location || '',
+    coords: s.geo ? s.geo.center : null,
     assumptions,
   };
 }
@@ -170,6 +187,91 @@ function notesColumn(blocks: { title: string; rows: [string, string][] }[], assu
 }
 
 /* ── Location plan ─────────────────────────────────────────────────── */
+
+const fmtLat = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(6)}° ${v >= 0 ? pos : neg}`;
+const pts = (M: Map2, l: XY[]) => l.map((q) => `${M.X(q.x).toFixed(2)},${M.Y(q.y).toFixed(2)}`).join(' ');
+
+/** The plot among the real roads and buildings, from the map picker. */
+function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | null {
+  const s = getSite(model);
+  const g = s.geo;
+  const fr = geoFrame(s);
+  if (!g || !fr || (!g.roads.length && !g.buildings.length)) return null;
+  const P = f.plot;
+  const W = A.w - COL_W - 6;
+  const H = A.h - 10;
+  const c = { x: P.x + P.w / 2, y: P.y + P.d / 2 };
+  // About 90 m round the plot, then widened to fill the drawing area at the scale chosen.
+  const half = Math.max(40, Math.max(P.w, P.d) * 2);
+  const M0 = place({ x0: c.x - half, x1: c.x + half, y0: c.y - half * 0.75, y1: c.y + half * 0.75 }, W, H, 200);
+  const hw = (W / M0.m) / 2;
+  const hh = (H / M0.m) / 2;
+  const M = place({ x0: c.x - hw, x1: c.x + hw, y0: c.y - hh, y1: c.y + hh }, W, H, M0.scale);
+  const p: string[] = [DEFS, `<clipPath id="st-loc"><rect x="${A.x}" y="${A.y}" width="${W}" height="${H}"/></clipPath>`, `<g clip-path="url(#st-loc)">`];
+  p.push(RECT(A.x, A.y, W, H, { fill: '#FBFAF7', stroke: 'none' }));
+  const roads = g.roads.map((r) => ({ ...r, w: r.width ?? KIND_WIDTH[r.kind ?? ''] ?? 6, pl: r.pts.map(fr.toPlan) }));
+  // Road edges first, then the surface over them, so crossings merge.
+  for (const r of roads) p.push(`<polyline points="${pts(M, r.pl)}" fill="none" stroke="${INK3}" stroke-width="${(r.w * M.m + 0.35).toFixed(2)}" stroke-linejoin="round" stroke-linecap="round"/>`);
+  for (const r of roads) p.push(`<polyline points="${pts(M, r.pl)}" fill="none" stroke="#ECEAE4" stroke-width="${(r.w * M.m).toFixed(2)}" stroke-linejoin="round" stroke-linecap="round"/>`);
+  for (const b of g.buildings) p.push(`<polygon points="${pts(M, b.pts.map(fr.toPlan))}" fill="url(#st-hatch)" stroke="${INK3}" stroke-width="0.2"/>`);
+  // The site.
+  const outline = g.plot && g.plot.length >= 3 ? g.plot.map(fr.toPlan) : [{ x: P.x, y: P.y }, { x: P.x + P.w, y: P.y }, { x: P.x + P.w, y: P.y + P.d }, { x: P.x, y: P.y + P.d }];
+  p.push(`<polygon points="${pts(M, outline)}" fill="#FDECEA" stroke="#B42318" stroke-width="0.6"/>`);
+  p.push(rect(M, f.footprint, { fill: INK2, stroke: INK, sw: 0.25 }));
+  // Road names, once each, along the longest straight piece inside the view.
+  const named = new Map<string, { a: XY; b: XY; len: number; w: number }>();
+  for (const r of roads) {
+    if (!r.name) continue;
+    for (let i = 0; i + 1 < r.pl.length; i++) {
+      const a = r.pl[i];
+      const b = r.pl[i + 1];
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      if (Math.abs(mid.x - c.x) > hw * 0.85 || Math.abs(mid.y - c.y) > hh * 0.85) continue;
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len > (named.get(r.name)?.len ?? 0)) named.set(r.name, { a, b, len, w: r.w });
+    }
+  }
+  for (const [name, q] of named) {
+    let ang = (Math.atan2(q.b.y - q.a.y, q.b.x - q.a.x) * 180) / Math.PI;
+    if (ang > 90) ang -= 180;
+    if (ang < -90) ang += 180;
+    const x = M.X((q.a.x + q.b.x) / 2);
+    const y = M.Y((q.a.y + q.b.y) / 2);
+    const size = Math.min(2.4, Math.max(1.5, q.w * M.m * 0.55));
+    p.push(halo(x, y + size * 0.35, name.toUpperCase(), size, { w: 700, c: INK2, rot: ang }));
+  }
+  const sx = M.X(c.x);
+  const sy = Math.max(...outline.map((q) => M.Y(q.y)));
+  p.push(halo(sx, sy + 4.5, 'SITE', 3, { w: 800, c: '#B42318' }));
+  p.push(halo(sx, sy + 7.6, f.plotNumber ? `PLOT ${f.plotNumber}` : 'PLOT No. TO BE CONFIRMED', 1.8, { w: 600, c: '#B42318' }));
+  p.push('</g>', RECT(A.x, A.y, W, H, { fill: 'none', stroke: INK3, sw: 0.2 }));
+  p.push(T(A.x, A.y + A.h - 1, `Roads and buildings from OpenStreetMap (© OpenStreetMap contributors), plot from the satellite image, ${f.location || 'island to be stated'}. Verify against the land registry plan.`, 1.75, { c: INK2 }));
+  p.push(
+    notesColumn(
+      [
+        {
+          title: 'Location',
+          rows: [
+            ['Island', f.location || 'To be stated'],
+            ['Coordinates', `${fmtLat(g.center.lat, 'N', 'S')}, ${fmtLat(g.center.lng, 'E', 'W')}`],
+            ['Plot number', f.plotNumber ?? 'To be confirmed'],
+            ['Plot size', `${P.w.toFixed(2)} × ${P.d.toFixed(2)} m`],
+            ['Plot area', `${f.plotArea.toFixed(1)} m² (${Math.round(f.plotArea / 0.09290304).toLocaleString('en-US')} sq ft)`],
+            ['True north', `${Math.abs(fr.northDeg).toFixed(1)}° ${fr.northDeg >= 0 ? 'clockwise' : 'anticlockwise'} of sheet north`],
+            ...f.roads.map((r) => [`Road, ${SIDE_NAME[r.side]}`, `${r.name ? `${r.name}, ` : ''}${r.width.toFixed(1)} m${r.assumed ? ' (from map)' : ''}`] as [string, string]),
+          ],
+        },
+      ],
+      f.assumptions.filter((a) => !a.startsWith('Garbage'))
+    )
+  );
+  const legend: LegendEntry[] = [
+    { sym: 'block', label: 'The site (this application)' },
+    { sym: 'dashed', color: INK3, label: 'Existing buildings, hatched' },
+    { sym: 'note', label: 'Roads, drawn to their width' },
+  ];
+  return { title: 'Location plan', body: p.join(''), legend, scale: M.scale, north: true };
+}
 
 function locationPage(f: SiteFacts): DrawnPage {
   const P = f.plot;
@@ -250,7 +352,7 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
     const b: Box =
       r.side === 'N' ? { x0: e.x0, x1: e.x1, y0: P.y - r.width, y1: P.y } : r.side === 'S' ? { x0: e.x0, x1: e.x1, y0: P.y + P.d, y1: P.y + P.d + r.width } : r.side === 'W' ? { x0: P.x - r.width, x1: P.x, y0: e.y0, y1: e.y1 } : { x0: P.x + P.w, x1: P.x + P.w + r.width, y0: e.y0, y1: e.y1 };
     p.push(rect(M, b, { fill: '#ECEAE4', stroke: 'none' }) + rect(M, b, { fill: 'url(#st-road)', stroke: 'none' }));
-    const label = `${(r.name ?? 'ROAD').toUpperCase()}${r.assumed ? ' (WIDTH ASSUMED)' : ''}`;
+    const label = `${(r.name ?? 'ROAD').toUpperCase()}${r.assumed ? (r.basis === 'map' ? ' (WIDTH FROM MAP)' : ' (WIDTH ASSUMED)') : ''}`;
     // Width dimension across the road, near the plot's far corner.
     if (r.side === 'N' || r.side === 'S') {
       const x = M.X(P.x + P.w) + 8;
@@ -264,8 +366,8 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
   for (const n of f.neighbours) {
     const b: Box =
       n.side === 'N' ? { x0: P.x, x1: P.x + P.w, y0: P.y - NB, y1: P.y - 0.4 } : n.side === 'S' ? { x0: P.x, x1: P.x + P.w, y0: P.y + P.d + 0.4, y1: P.y + P.d + NB } : n.side === 'W' ? { x0: P.x - NB, x1: P.x - 0.4, y0: P.y, y1: P.y + P.d } : { x0: P.x + P.w + 0.4, x1: P.x + P.w + NB, y0: P.y, y1: P.y + P.d };
-    p.push(rect(M, b, { fill: 'url(#st-hatch)', stroke: INK3, sw: 0.25, dash: '2 0.8' }));
-    const t = `NEIGHBOUR · ${n.storeys} STOREY · H ≈ ${n.height.toFixed(1)} m${n.assumed ? ' (ASSUMED)' : ''}`;
+    p.push(rect(M, b, { fill: n.storeys ? 'url(#st-hatch)' : 'none', stroke: INK3, sw: 0.25, dash: '2 0.8' }));
+    const t = n.storeys ? `NEIGHBOUR · ${n.storeys} STOREY · H ≈ ${n.height.toFixed(1)} m${n.assumed ? ' (ASSUMED)' : ''}` : 'NEIGHBOURING PLOT · NO BUILDING MAPPED';
     const cx = M.X((b.x0 + b.x1) / 2);
     const cy = M.Y((b.y0 + b.y1) / 2);
     p.push(n.side === 'N' || n.side === 'S' ? halo(cx, cy + 0.7, t, 2, { w: 600, c: INK2 }) : halo(cx + 0.7, cy, t, 2, { w: 600, c: INK2, rot: -90 }));
@@ -350,5 +452,5 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
 
 export function sitePages(model: BuildingProject): DrawnPage[] {
   const f = siteFacts(model);
-  return [locationPage(f), sitePage(model, f)];
+  return [mappedLocationPage(model, f) ?? locationPage(f), sitePage(model, f)];
 }

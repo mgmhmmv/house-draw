@@ -1,3 +1,4 @@
+import { getSite } from '../../model/types';
 /**
  * Printing sheets with the title-block sidebar: capture what a sheet draws, fill in the title
  * block from the project, studio and billing, and compose A3 pages.
@@ -303,6 +304,7 @@ export async function sheetInfo(c: SheetContext): Promise<SheetInfo> {
     sheetOf: c.sheetOf ?? '',
     legend: legendFor(c.sheetId, c.model, c.levelIndex ?? 0),
     north: meta.north,
+    northDeg: getSite(c.model).geo?.northDeg ?? 0,
   };
 }
 

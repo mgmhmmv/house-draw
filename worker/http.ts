@@ -14,6 +14,8 @@ export interface Env {
   APP_ORIGIN?: string;
   /** Development only (.dev.vars): sign in as this allowed email on localhost without Google. */
   LOCAL_LOGIN_EMAIL?: string;
+  /** Google Maps JavaScript API browser key (referrer-restricted), for the site map picker. */
+  GOOGLE_MAPS_KEY?: string;
 }
 
 export class HttpError extends Error {

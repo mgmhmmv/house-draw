@@ -72,6 +72,8 @@ export interface SheetInfo {
   sheetOf: string; // 1 of 9
   legend: LegendEntry[];
   north: boolean;
+  /** True north, clockwise from up on the plans (degrees); 0 when the site is not on the map. */
+  northDeg?: number;
 }
 
 /** The drawing to place: markup in its own units, its extent, and how to scale it. */
@@ -334,8 +336,10 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
     const cx = R - 8;
     const cy = y - 5;
     parts.push(`<circle cx="${cx}" cy="${cy}" r="5" fill="#fff" stroke="${INK}" stroke-width="0.35"/>`);
-    parts.push(`<path d="M ${cx} ${cy - 4} L ${cx + 1.8} ${cy + 2.8} L ${cx} ${cy + 1.7} L ${cx - 1.8} ${cy + 2.8} Z" fill="${INK}"/>`);
-    parts.push(t(cx, cy - 5.8, 'N', 2.2, { w: 700, a: 'middle' }));
+    const nd = info.northDeg ?? 0;
+    const na = (nd * Math.PI) / 180;
+    parts.push(`<path d="M ${cx} ${cy - 4} L ${cx + 1.8} ${cy + 2.8} L ${cx} ${cy + 1.7} L ${cx - 1.8} ${cy + 2.8} Z" fill="${INK}"${nd ? ` transform="rotate(${nd.toFixed(1)} ${cx} ${cy})"` : ''}/>`);
+    parts.push(t(cx + 5.8 * Math.sin(na), cy - 5.8 * Math.cos(na) + (nd ? 0.8 * (1 - Math.cos(na)) : 0), 'N', 2.2, { w: 700, a: 'middle' }));
   }
   y += 2.6;
   parts.push(hline(y));

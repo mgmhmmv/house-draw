@@ -5,7 +5,8 @@ import { ASSETS, assetFor, CATEGORIES } from '../drawing/assets/catalog';
 import { computePlumbingRiser } from '../../engine/mepEngine';
 import { siteLayout } from '../drawing/model3d/site';
 
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronRight, FlipHorizontal, RotateCcw, Scissors, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronRight, FlipHorizontal, MapPin, RotateCcw, Scissors, Trash2 } from 'lucide-react';
+import { MapPicker } from '../site/MapPicker';
 import {
   getDesignConfig,
   getRoofDrainageConfig,
@@ -555,6 +556,7 @@ function BuildingPanel({ model, edit, focusSolar }: { model: BuildingProject; ed
   const roofStructure = getRoofStructure(model.roof);
   const waterSupply = getWaterSupply(model);
   const site = getSite(model);
+  const [mapOpen, setMapOpen] = useState(false);
   const hvac = getHVACConfig(model);
   const solar = getSolarConfig(model);
   const activeLevels = model.levels.filter((l) => !l.decorative);
@@ -663,6 +665,12 @@ function BuildingPanel({ model, edit, focusSolar }: { model: BuildingProject; ed
       </Section>
 
       <Section title="Site" defaultOpen={!!model.site}>
+        <Row label="Map">
+          <Button size="sm" variant="ghost" icon={<MapPin className="h-3.5 w-3.5" />} onClick={() => setMapOpen(true)}>
+            {site.geo ? 'Located · edit' : 'Locate on map'}
+          </Button>
+        </Row>
+        <MapPicker open={mapOpen} onClose={() => setMapOpen(false)} site={site} location={model.meta.location || ''} onApply={(s) => edit((m) => (m.site = s))} />
         <Row label="Plot">
           <div className="flex items-center gap-1.5">
             <Num value={Number(site.plot.w.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => edit((m) => (m.site = { ...site, plot: { ...site.plot, w: v } }))} />

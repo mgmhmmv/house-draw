@@ -32,5 +32,5 @@
   ],
   "routes": [{ "pattern": "draw.picadgroup.com", "custom_domain": true }],
   "observability": { "enabled": true }
-  // Secrets (set with `wrangler secret put`, or .dev.vars locally): ANTHROPIC_API_KEY, ISLEPOS_KEY_SECRET
+  // Secrets (set with `wrangler secret put`, or .dev.vars locally): ANTHROPIC_API_KEY, ISLEPOS_KEY_SECRET, GOOGLE_MAPS_KEY
 }
