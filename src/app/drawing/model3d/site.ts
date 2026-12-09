@@ -3,7 +3,8 @@
  * pedestrian door with its position and turn, the canopy over an entrance, and where the meter
  * box sits in the wall. Plans, the 3D model and the bill of quantities all read this.
  */
-import { getSite, type BuildingProject, type GateKind, type PlotSide, type SiteGate } from '../../../model/types';
+import { getSite, type BuildingProject, type GateKind, type PlotSide, type SiteConfig, type SiteGate } from '../../../model/types';
+import { geoFrame } from '../../../model/siteGeo';
 
 type P = { x: number; y: number };
 
@@ -43,8 +44,25 @@ const ASSET: Record<GateKind, string> = { sliding: 'gate_sliding', swing_double:
 /** Gate library items are drawn wider than their clear opening (piers): extra per item. */
 const PIERS: Record<GateKind, number> = { sliding: 0.6, swing_double: 0.8, timber: 0.7, pedestrian: 0.6 };
 
+/** The surveyed plot outline in plan metres (clockwise on the plan), when the site is on the map. */
+export function plotOutline(s: Pick<SiteConfig, 'plot' | 'geo'>): P[] | null {
+  const fr = geoFrame(s);
+  if (!fr || !s.geo?.plot || s.geo.plot.length < 3) return null;
+  const pts = s.geo.plot.map(fr.toPlan);
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % pts.length];
+    a += p.x * q.y - q.x * p.y;
+  }
+  // y points down the plan, so a positive shoelace sum runs clockwise on screen.
+  return a >= 0 ? pts : pts.reverse();
+}
+
 export function siteLayout(model: BuildingProject): SiteLayout {
   const s = getSite(model);
+  const poly = !s.roundedCorner?.radius ? plotOutline(s) : null;
+  if (poly) return polygonLayout(s, poly);
   const { x, y, w, d } = s.plot;
   const sides: Record<PlotSide, { a: P; b: P; out: P; rot: number }> = {
     N: { a: { x, y }, b: { x: x + w, y }, out: { x: 0, y: -1 }, rot: 0 },
@@ -144,4 +162,81 @@ export function siteLayout(model: BuildingProject): SiteLayout {
   }
 
   return { plot: s.plot, boundary: s.boundary, height: s.boundaryHeight, thickness: s.boundaryThickness, runs, outline, gates, meter, wallLength };
+}
+
+/** Which side of the plan an outward normal faces. */
+function sideOf(out: P): PlotSide {
+  return Math.abs(out.x) > Math.abs(out.y) ? (out.x > 0 ? 'E' : 'W') : out.y > 0 ? 'S' : 'N';
+}
+
+/**
+ * The layout for a surveyed (or drawn) outline: the wall follows every edge; a gate sits on the
+ * edge of its side where its position along that side falls, square to that edge.
+ */
+function polygonLayout(s: SiteConfig, poly: P[]): SiteLayout {
+  const { x, y } = s.plot;
+  const cx = poly.reduce((t, p) => t + p.x, 0) / poly.length;
+  const cy = poly.reduce((t, p) => t + p.y, 0) / poly.length;
+  const edges = poly.map((a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const dir = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+    let out = { x: dir.y, y: -dir.x };
+    // Outward: away from the middle of the plot.
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if ((mid.x - cx) * out.x + (mid.y - cy) * out.y < 0) out = { x: -out.x, y: -out.y };
+    return { a, b, L, dir, out, side: sideOf(out) };
+  });
+  const at = (e: (typeof edges)[number], t: number): P => ({ x: e.a.x + e.dir.x * t, y: e.a.y + e.dir.y * t });
+  const gaps = edges.map(() => [] as [number, number][]);
+  const gates: SiteGatePlaced[] = [];
+  for (const g of s.gates) {
+    const mainW = Math.max(0.8, g.width) + PIERS[g.kind];
+    const pedW = g.pedestrianWidth > 0 ? g.pedestrianWidth + PIERS.pedestrian : 0;
+    const total = mainW + pedW;
+    const ns = g.side === 'N' || g.side === 'S';
+    const target = ns ? x + g.at : y + g.at;
+    const mine = edges.map((e, i) => ({ e, i })).filter(({ e }) => e.side === g.side && e.L > total + 0.4);
+    if (!mine.length) continue;
+    // The edge that spans the gate's position along its side, else the longest.
+    const span = ({ e }: (typeof mine)[number]) => (ns ? [Math.min(e.a.x, e.b.x), Math.max(e.a.x, e.b.x)] : [Math.min(e.a.y, e.b.y), Math.max(e.a.y, e.b.y)]);
+    const hit = mine.find((m) => span(m)[0] <= target && target <= span(m)[1]) ?? [...mine].sort((p, q) => q.e.L - p.e.L)[0];
+    const e = hit.e;
+    const k = ns ? e.dir.x : e.dir.y;
+    const tc = Math.abs(k) > 1e-6 ? ((ns ? target - e.a.x : target - e.a.y) / k) : e.L / 2;
+    const c = Math.min(e.L - total / 2 - 0.2, Math.max(total / 2 + 0.2, tc));
+    const t0 = c - total / 2;
+    gaps[hit.i].push([t0, t0 + total]);
+    const rot = ((Math.atan2(e.out.x, -e.out.y) * 180) / Math.PI + 360) % 360;
+    gates.push({
+      gate: g,
+      rot,
+      out: e.out,
+      main: { center: at(e, t0 + mainW / 2), width: mainW, asset: ASSET[g.kind] },
+      ped: pedW ? { center: at(e, t0 + mainW + pedW / 2), width: pedW } : null,
+      span: { a: at(e, t0), b: at(e, t0 + total) },
+    });
+  }
+  const runs: SiteRun[] = [];
+  let wallLength = 0;
+  if (s.boundary)
+    edges.forEach((e, i) => {
+      let t = 0;
+      for (const [a0, b] of [...gaps[i].sort((p, q) => p[0] - q[0]), [e.L, e.L] as [number, number]]) {
+        const a = Math.min(a0, e.L);
+        if (a - t > 0.05) {
+          runs.push({ a: at(e, t), b: at(e, a), side: e.side });
+          wallLength += a - t;
+        }
+        t = Math.max(t, b);
+      }
+    });
+  let meter: SiteLayout['meter'] = null;
+  if (s.meterAtGate && gates.length) {
+    const g = gates[0];
+    const dir = { x: (g.span.b.x - g.span.a.x), y: (g.span.b.y - g.span.a.y) };
+    const L = Math.hypot(dir.x, dir.y) || 1;
+    meter = { at: { x: g.span.b.x + (dir.x / L) * 0.45, y: g.span.b.y + (dir.y / L) * 0.45 }, out: g.out, rot: ((Math.atan2(dir.y, dir.x) * 180) / Math.PI + 360) % 180 };
+  }
+  return { plot: s.plot, boundary: s.boundary, height: s.boundaryHeight, thickness: s.boundaryThickness, runs, outline: poly, gates, meter, wallLength };
 }

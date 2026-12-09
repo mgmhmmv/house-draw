@@ -6,9 +6,9 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, LayoutGrid, MapPin, Route, Search, Square, Trash2, Undo2, Wand2 } from 'lucide-react';
+import { Check, Crosshair, LayoutGrid, MapPin, Route, Search, Square, Trash2, Undo2, Wand2 } from 'lucide-react';
 import type { LatLng, SiteConfig, SiteGeo } from '../../model/types';
-import { applyGeo, enu, estimatePlot, polygonArea } from '../../model/siteGeo';
+import { applyGeo, enu, estimatePlot, KIND_WIDTH, polygonArea } from '../../model/siteGeo';
 import { Button, Dialog, Input, Segmented, Spinner, cx } from '../ui';
 import { fetchIsland, fetchOsm } from './osm';
 
@@ -51,6 +51,58 @@ const metres = (a: LatLng, b: LatLng) => {
   const e = enu(a, b);
   return Math.hypot(e.x, e.y);
 };
+/** Feet and inches, to the nearest inch: 65'-7". */
+function ftIn(m: number): string {
+  const inches = Math.round(m / 0.0254);
+  return `${Math.floor(inches / 12)}'-${inches % 12}"`;
+}
+/** A length label on the middle of an edge, turned along it (kept upright). */
+function edgeLabel(gm: any, map: any, a: LatLng, b: LatLng, text: string): any {
+  const Base = gm.OverlayView as any;
+  class Label extends Base {
+    div: HTMLDivElement | null = null;
+    onAdd() {
+      const d = document.createElement('div');
+      d.textContent = text;
+      d.style.cssText =
+        'position:absolute;white-space:nowrap;pointer-events:none;font:600 11px/1.2 ui-sans-serif,system-ui,sans-serif;color:#fff;background:rgba(17,17,17,.8);padding:2px 5px;border-radius:4px;box-shadow:0 0 0 1px rgba(239,68,68,.7)';
+      this.div = d;
+      this.getPanes().floatPane.appendChild(d);
+    }
+    draw() {
+      const pr = this.getProjection();
+      const d = this.div;
+      if (!pr || !d) return;
+      const pa = pr.fromLatLngToDivPixel(new gm.LatLng(a));
+      const pb = pr.fromLatLngToDivPixel(new gm.LatLng(b));
+      let ang = (Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180) / Math.PI;
+      if (ang > 90) ang -= 180;
+      if (ang < -90) ang += 180;
+      d.style.display = Math.hypot(pb.x - pa.x, pb.y - pa.y) < 36 ? 'none' : 'block';
+      d.style.left = `${(pa.x + pb.x) / 2}px`;
+      d.style.top = `${(pa.y + pb.y) / 2}px`;
+      d.style.transform = `translate(-50%,-50%) rotate(${ang}deg)`;
+    }
+    onRemove() {
+      this.div?.remove();
+      this.div = null;
+    }
+  }
+  const l = new Label();
+  l.setMap(map);
+  return l;
+}
+/** Labels for each edge of a ring (closed) or line. */
+function edgeLabels(gm: any, map: any, pts: LatLng[], closed: boolean): any[] {
+  const out: any[] = [];
+  const n = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    out.push(edgeLabel(gm, map, a, b, ftIn(metres(a, b))));
+  }
+  return out;
+}
 /** Metres per screen pixel at a zoom level (web Mercator). */
 const mPerPx = (lat: number, zoom: number) => (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
 /** The geo with the shape being drawn kept: a plot of 3+ corners, a road of 2+ points. */
@@ -67,6 +119,12 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
   const [draft, setDraft] = useState<LatLng[]>([]);
   const [roadWidth, setRoadWidth] = useState(6);
   const [roadName, setRoadName] = useState('');
+  /** The road being edited (its id), after clicking it. */
+  const [sel, setSel] = useState<string | null>(null);
+  /** Set once the map exists, so the overlays are drawn on it. */
+  const [ready, setReady] = useState(false);
+  const selRef = useRef(sel);
+  selRef.current = sel;
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -82,6 +140,7 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     if (!open) return;
     setGeo(site.geo ?? { center: MALE, zoom: 18, roads: [], buildings: [], northDeg: 0 });
     setDraft([]);
+    setSel(null);
     setMode(site.geo ? 'plot' : 'pin');
     setMsg(site.geo ? null : 'Search for the island or click the plot to drop the pin, then press Detect.');
     setErr(null);
@@ -111,11 +170,13 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
           draggableCursor: 'crosshair',
         });
         map.current = m;
+        setReady(true);
         // Maps turns two quick clicks into a double-click and drops the
         // second click, so the double-click also adds a corner (not twice
         // on the same spot).
         const addPoint = (e: any) => {
           const p = ll(e.latLng);
+          if (selRef.current) return setSel(null);
           if (modeRef.current === 'pin') return setGeo((g) => ({ ...g, center: p }));
           setDraft((d) => {
             const last = d[d.length - 1];
@@ -141,6 +202,7 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
       overlays.current.forEach((o) => o.setMap(null));
       overlays.current = [];
       map.current = null;
+      setReady(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -154,23 +216,55 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     const o: any[] = [];
     for (const c of geo.coast ?? []) o.push(new gm.Polyline({ map: m, path: c, strokeColor: '#7dd3fc', strokeOpacity: 0.9, strokeWeight: 2, clickable: false }));
     for (const b of geo.buildings) o.push(new gm.Polygon({ map: m, paths: b.pts, strokeColor: '#ffffff', strokeOpacity: 0.7, strokeWeight: 1, fillOpacity: 0.06, fillColor: '#ffffff', clickable: false }));
-    for (const r of geo.roads)
-      o.push(
-        new gm.Polyline({
-          map: m,
-          path: r.pts,
-          strokeColor: r.source === 'drawn' ? '#22d3ee' : '#facc15',
-          strokeOpacity: r.source === 'drawn' ? 0.45 : 0.9,
-          // A drawn road shows at its width, so it can be checked against the image.
-          strokeWeight: r.source === 'drawn' && r.width ? Math.max(3, r.width / mPerPx(geo.center.lat, geo.zoom ?? 19)) : 4,
-          clickable: false,
-        }),
-      );
+    const idle = draft.length === 0;
+    for (const r of geo.roads) {
+      const on = r.id === sel;
+      const line = new gm.Polyline({
+        map: m,
+        path: r.pts,
+        strokeColor: on ? '#f472b6' : r.source === 'drawn' ? '#22d3ee' : '#facc15',
+        strokeOpacity: on ? 0.7 : r.source === 'drawn' ? 0.45 : 0.9,
+        // A drawn road shows at its width, so it can be checked against the image.
+        strokeWeight: (on || r.source === 'drawn') && r.width ? Math.max(4, r.width / mPerPx(geo.center.lat, geo.zoom ?? 19)) : on ? 6 : 4,
+        // Click a road to edit it (not while drawing a shape).
+        clickable: idle,
+        editable: on,
+        zIndex: on ? 5 : 1,
+      });
+      line.addListener('click', () => setSel(r.id));
+      if (on) {
+        // Editing a mapped road makes it the architect's: its width and name are then as entered.
+        const sync = () =>
+          setGeo((g) => ({ ...g, roads: g.roads.map((x) => (x.id === r.id ? { ...x, pts: line.getPath().getArray().map(ll), source: 'drawn', width: x.width ?? KIND_WIDTH[x.kind ?? ''] ?? 6 } : x)) }));
+        ['set_at', 'insert_at', 'remove_at'].forEach((ev) => gm.event.addListener(line.getPath(), ev, sync));
+        line.addListener('contextmenu', (e: any) => {
+          if (e.vertex != null && line.getPath().getLength() > 2) line.getPath().removeAt(e.vertex);
+        });
+      }
+      o.push(line);
+    }
     if (geo.plot && geo.plot.length >= 3) {
-      const poly = new gm.Polygon({ map: m, paths: geo.plot, strokeColor: '#ef4444', strokeWeight: 2.5, fillColor: '#ef4444', fillOpacity: 0.15, editable: mode === 'plot', clickable: false });
-      const sync = () => setGeo((g) => ({ ...g, plot: poly.getPath().getArray().map(ll), plotSource: 'drawn' }));
+      const poly = new gm.Polygon({ map: m, paths: geo.plot, strokeColor: '#ef4444', strokeWeight: 2.5, fillColor: '#ef4444', fillOpacity: 0.15, editable: mode === 'plot' && !sel, clickable: idle, zIndex: 2 });
+      // Click the plot to edit its corners.
+      poly.addListener('click', () => {
+        setSel(null);
+        setMode('plot');
+      });
+      poly.addListener('contextmenu', (e: any) => {
+        if (e.vertex != null && poly.getPath().getLength() > 3) poly.getPath().removeAt(e.vertex);
+      });
+      // Lengths follow the corners as they move; the plot is saved when a corner is let go.
+      let labels = edgeLabels(gm, m, geo.plot, true);
+      const relabel = () => {
+        labels.forEach((l) => l.setMap(null));
+        labels = edgeLabels(gm, m, poly.getPath().getArray().map(ll), true);
+      };
+      const sync = () => {
+        relabel();
+        setGeo((g) => ({ ...g, plot: poly.getPath().getArray().map(ll), plotSource: 'drawn' }));
+      };
       ['set_at', 'insert_at', 'remove_at'].forEach((ev) => gm.event.addListener(poly.getPath(), ev, sync));
-      o.push(poly);
+      o.push(poly, { setMap: (x: null) => x === null && labels.forEach((l) => l.setMap(null)) });
     }
     if (draft.length)
       o.push(
@@ -178,12 +272,13 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
           ? new gm.Polygon({ map: m, paths: draft, strokeColor: '#f97316', strokeWeight: 2, fillColor: '#f97316', fillOpacity: 0.12, clickable: false })
           : new gm.Polyline({ map: m, path: draft, strokeColor: '#22d3ee', strokeOpacity: 0.45, strokeWeight: Math.max(3, roadWidth / mPerPx(geo.center.lat, geo.zoom ?? 19)), clickable: false }),
       );
+    if (mode === 'plot' && draft.length >= 2) o.push(...edgeLabels(gm, m, draft, draft.length >= 3));
     for (const p of draft) o.push(new gm.Marker({ map: m, position: p, clickable: false, icon: { path: gm.SymbolPath.CIRCLE, scale: 4, fillColor: '#fff', fillOpacity: 1, strokeColor: '#111', strokeWeight: 1 } }));
     const pin = new gm.Marker({ map: m, position: geo.center, draggable: mode === 'pin', clickable: mode === 'pin', title: 'Site' });
     pin.addListener('dragend', (e: any) => setGeo((g) => ({ ...g, center: ll(e.latLng) })));
     o.push(pin);
     overlays.current = o;
-  }, [geo.buildings, geo.roads, geo.coast, geo.plot, geo.center, geo.zoom, draft, mode, roadWidth]);
+  }, [ready, geo.buildings, geo.roads, geo.coast, geo.plot, geo.center, geo.zoom, draft, mode, roadWidth, sel]);
 
   const search = () => {
     const gm = window.google?.maps;
@@ -262,12 +357,17 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     setDraft([]);
     setRoadName('');
   };
+  const selRoad = sel ? geo.roads.find((r) => r.id === sel) : undefined;
+  /** Change the road being edited; a mapped road becomes the architect's (entered). */
+  const editRoad = (patch: Partial<SiteGeo['roads'][number]>) =>
+    setGeo((g) => ({ ...g, roads: g.roads.map((x) => (x.id === sel ? { ...x, width: x.width ?? KIND_WIDTH[x.kind ?? ''] ?? 6, ...patch, source: 'drawn' } : x)) }));
   const switchMode = (m: Mode) => {
     // Keep what was being drawn rather than lose it.
     setGeo((g) => withDraft(g, mode, draft, roadName, roadWidth));
     if (mode === 'road' && draft.length >= 2) setRoadName('');
     setMode(m);
     setDraft([]);
+    setSel(null);
   };
 
   const result = useMemo(() => {
@@ -379,8 +479,43 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
               {draft.length === 0 && <span className="text-2xs text-ink-3">Click along the middle of the road, then Finish road.</span>}
             </>
           )}
-          {mode === 'pin' && <span className="text-2xs text-ink-3">Click the plot, or drag the pin.</span>}
+          {mode === 'pin' && <span className="text-2xs text-ink-3">Click the plot, or drag the pin. Click a road or the plot to edit it.</span>}
         </div>
+        {selRoad && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-pink-500/10 px-2 py-1.5">
+            <span className="text-2xs font-medium text-pink-600">Editing road</span>
+            <Input inputSize="sm" className="w-40" placeholder="Road name" value={selRoad.name ?? ''} onChange={(e) => editRoad({ name: e.target.value || undefined })} />
+            <label className="flex items-center gap-1 whitespace-nowrap text-2xs text-ink-2">
+              Width
+              <Input
+                inputSize="sm"
+                className="w-16"
+                type="number"
+                min={1}
+                max={40}
+                step={0.5}
+                value={selRoad.width ?? KIND_WIDTH[selRoad.kind ?? ''] ?? 6}
+                onChange={(e) => editRoad({ width: Math.max(1, Number(e.target.value) || 6) })}
+              />
+              m · {ftIn(selRoad.width ?? KIND_WIDTH[selRoad.kind ?? ''] ?? 6)}
+            </label>
+            <span className="text-2xs text-ink-3">Drag its points; right-click a point to remove it.</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Trash2 className="h-3.5 w-3.5" />}
+              onClick={() => {
+                setGeo((g) => ({ ...g, roads: g.roads.filter((x) => x.id !== selRoad.id) }));
+                setSel(null);
+              }}
+            >
+              Delete
+            </Button>
+            <Button size="sm" variant="ghost" icon={<Check className="h-3.5 w-3.5" />} onClick={() => setSel(null)}>
+              Done
+            </Button>
+          </div>
+        )}
 
         <div className="relative overflow-hidden rounded-xl border border-line">
           <div ref={el} className="h-[46dvh] min-h-[300px] w-full bg-sunken" />

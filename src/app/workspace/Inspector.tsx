@@ -84,11 +84,11 @@ function Section({ title, children, defaultOpen = true }: { title: string; child
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Row({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
     <div className="flex min-h-8 items-center justify-between gap-4">
       <span className="shrink-0 text-[13px] text-ink-2">{label}</span>
-      <div className="flex min-w-0 max-w-[60%] flex-1 justify-end">{children}</div>
+      <div className={cx('flex min-w-0 flex-1 justify-end', wide ? 'max-w-[78%]' : 'max-w-[60%]')}>{children}</div>
     </div>
   );
 }
@@ -102,7 +102,7 @@ function Num({ value, onChange, step = 0.05, min, max, unit }: { value: number; 
     setDraft(null);
   };
   return (
-    <div className="flex h-8 w-full max-w-[140px] items-center rounded-ctl border border-line bg-surface focus-within:border-accent focus-within:ring-4 focus-within:ring-accent/15">
+    <div className="flex h-8 w-full min-w-0 max-w-[140px] items-center rounded-ctl border border-line bg-surface focus-within:border-accent focus-within:ring-4 focus-within:ring-accent/15">
       <input
         type="number"
         inputMode="decimal"
@@ -671,8 +671,8 @@ function BuildingPanel({ model, edit, focusSolar }: { model: BuildingProject; ed
           </Button>
         </Row>
         <MapPicker open={mapOpen} onClose={() => setMapOpen(false)} site={site} location={model.meta.location || ''} onApply={(s) => edit((m) => (m.site = s))} />
-        <Row label="Plot">
-          <div className="flex items-center gap-1.5">
+        <Row label="Plot" wide>
+          <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
             <Num value={Number(site.plot.w.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => edit((m) => (m.site = { ...site, plot: { ...site.plot, w: v } }))} />
             <span className="text-ink-3">×</span>
             <Num value={Number(site.plot.d.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => edit((m) => (m.site = { ...site, plot: { ...site.plot, d: v } }))} />
@@ -870,8 +870,8 @@ function SiteSelection({
           <Row label="Thickness">
             <Num value={site.boundaryThickness} unit="m" step={0.025} min={0.1} max={0.4} onChange={(v) => setSite({ boundaryThickness: v })} />
           </Row>
-          <Row label="Plot">
-            <div className="flex items-center gap-1.5">
+          <Row label="Plot" wide>
+            <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
               <Num value={Number(site.plot.w.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => setSite({ plot: { ...site.plot, w: v } })} />
               <span className="text-ink-3">×</span>
               <Num value={Number(site.plot.d.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => setSite({ plot: { ...site.plot, d: v } })} />

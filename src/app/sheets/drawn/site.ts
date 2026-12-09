@@ -27,10 +27,40 @@ const GARBAGE_SHARE = 0.015;
 const GARBAGE_THRESHOLD_M2 = 1000 * 0.09290304; // 1,000 sq ft
 
 type Box = { x0: number; y0: number; x1: number; y1: number };
+type Pt = { x: number; y: number };
+
+const polyArea = (q: Pt[]) => Math.abs(q.reduce((t, a, i) => { const b = q[(i + 1) % q.length]; return t + a.x * b.y - b.x * a.y; }, 0)) / 2;
+const inPoly = (q: Pt[], p: Pt) => {
+  let c = false;
+  for (let i = 0, j = q.length - 1; i < q.length; j = i++)
+    if (q[i].y > p.y !== q[j].y > p.y && p.x < ((q[j].x - q[i].x) * (p.y - q[i].y)) / (q[j].y - q[i].y) + q[i].x) c = !c;
+  return c;
+};
+const boxIn = (q: Pt[], b: Box) => [{ x: b.x0, y: b.y0 }, { x: b.x1, y: b.y0 }, { x: b.x1, y: b.y1 }, { x: b.x0, y: b.y1 }].every((p) => inPoly(q, p));
+/** Where a ray from `o` along `d` first meets the outline, or null. */
+function hitPoly(q: Pt[], o: Pt, d: Pt): Pt | null {
+  let best = Infinity;
+  for (let i = 0; i < q.length; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % q.length];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const den = d.x * ey - d.y * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((a.x - o.x) * ey - (a.y - o.y) * ex) / den;
+    const u = ((a.x - o.x) * d.y - (a.y - o.y) * d.x) / den;
+    if (t > 1e-6 && u >= -1e-9 && u <= 1 + 1e-9) best = Math.min(best, t);
+  }
+  return best < Infinity ? { x: o.x + d.x * best, y: o.y + d.y * best } : null;
+}
 
 export interface SiteFacts {
   plot: { x: number; y: number; w: number; d: number };
+  /** The property line as drawn on both sheets (a rectangle when not on the map). */
+  outline: Pt[];
   plotArea: number;
+  /** Plot line to the outside face of the walls, square to the walls. */
+  setbacks: Record<PlotSide, { m: number; from: Pt; to: Pt }>;
   footprint: Box & { area: number };
   openArea: number;
   floorArea: number;
@@ -58,6 +88,21 @@ export function siteFacts(model: BuildingProject): SiteFacts {
   const fy = walls.flatMap((w) => [w.start.y - w.thickness / 2, w.end.y - w.thickness / 2, w.start.y + w.thickness / 2, w.end.y + w.thickness / 2]);
   const fp = { x0: Math.min(...fx), x1: Math.max(...fx), y0: Math.min(...fy), y1: Math.max(...fy) };
   const fpArea = (fp.x1 - fp.x0) * (fp.y1 - fp.y0);
+  const outline = lay.outline;
+  const plotArea = polyArea(outline);
+  // Off the middle of each face, so the dimension clears the plot side's own length label.
+  const fmx = (fp.x0 + fp.x1) / 2 + (fp.x1 - fp.x0) * 0.22;
+  const fmy = (fp.y0 + fp.y1) / 2 + (fp.y1 - fp.y0) * 0.22;
+  const sbOf = (from: Pt, d: Pt) => {
+    const to = hitPoly(outline, from, d) ?? from;
+    return { m: Math.hypot(to.x - from.x, to.y - from.y), from, to };
+  };
+  const setbacks: SiteFacts['setbacks'] = {
+    N: sbOf({ x: fmx, y: fp.y0 }, { x: 0, y: -1 }),
+    S: sbOf({ x: fmx, y: fp.y1 }, { x: 0, y: 1 }),
+    W: sbOf({ x: fp.x0, y: fmy }, { x: -1, y: 0 }),
+    E: sbOf({ x: fp.x1, y: fmy }, { x: 1, y: 0 }),
+  };
   const assumptions: string[] = [];
 
   const gateSides = [...new Set(s.gates.map((g) => g.side))];
@@ -108,6 +153,17 @@ export function siteFacts(model: BuildingProject): SiteFacts {
     }
     const gc = lay.gates[0] ? { x: (lay.gates[0].span.a.x + lay.gates[0].span.b.x) / 2, y: (lay.gates[0].span.a.y + lay.gates[0].span.b.y) / 2 } : null;
     const far = (b: Box) => (gc ? Math.hypot((b.x0 + b.x1) / 2 - gc.x, (b.y0 + b.y1) / 2 - gc.y) : 0);
+    // On an irregular plot, slide each candidate inward along the road until it sits inside the line.
+    const along = road === 'S' || road === 'N' ? { x: 1, y: 0 } : { x: 0, y: 1 };
+    const inward = (b: Box, sgn: number): Box => {
+      for (let k = 0; k <= 60; k++) {
+        const o = k * 0.1 * sgn;
+        const bb = { x0: b.x0 + along.x * o, x1: b.x1 + along.x * o, y0: b.y0 + along.y * o, y1: b.y1 + along.y * o };
+        if (boxIn(outline, bb)) return bb;
+      }
+      return b;
+    };
+    cands.splice(0, 2, inward(cands[0], 1), inward(cands[1], -1));
     const pick = cands.filter(clear).sort((a, b) => far(b) - far(a))[0] ?? cands[0];
     garbage = { x: pick.x0, y: pick.y0, w: pick.x1 - pick.x0, d: pick.y1 - pick.y0 };
   }
@@ -118,9 +174,11 @@ export function siteFacts(model: BuildingProject): SiteFacts {
   const frame = buildFrame(model);
   return {
     plot,
-    plotArea: plot.w * plot.d,
+    outline,
+    plotArea,
+    setbacks,
     footprint: { ...fp, area: fpArea },
-    openArea: plot.w * plot.d - fpArea,
+    openArea: plotArea - fpArea,
     floorArea: computeTotalFloorArea(model),
     roads,
     neighbours,
@@ -431,18 +489,38 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
   p.push(halo(fcx, fcy + 1.2, `Footprint ${f.footprint.area.toFixed(1)} m² · FFL +${g0.elevation.toFixed(2)} · ridge +${f.ridge.toFixed(2)}`, 1.9, { c: INK2 }));
   p.push(halo(fcx, fcy + 4, 'Roof overhang dashed', 1.7, { c: INK3 }));
   // Setbacks: plot line to the outside face of the walls.
-  const sb = { N: f.footprint.y0 - P.y, S: P.y + P.d - f.footprint.y1, W: f.footprint.x0 - P.x, E: P.x + P.w - f.footprint.x1 };
-  const midX = M.X((f.footprint.x0 + f.footprint.x1) / 2 + (f.footprint.x1 - f.footprint.x0) * 0.22);
-  const midY = M.Y((f.footprint.y0 + f.footprint.y1) / 2 + (f.footprint.y1 - f.footprint.y0) * 0.22);
-  if (sb.N > 0.05) p.push(dimV(M.Y(P.y), M.Y(f.footprint.y0), midX, mm(sb.N), 1.8));
-  if (sb.S > 0.05) p.push(dimV(M.Y(f.footprint.y1), M.Y(P.y + P.d), midX, mm(sb.S), 1.8));
-  if (sb.W > 0.05) p.push(dimH(M.X(P.x), M.X(f.footprint.x0), midY, mm(sb.W), 1.8));
-  if (sb.E > 0.05) p.push(dimH(M.X(f.footprint.x1), M.X(P.x + P.w), midY, mm(sb.E), 1.8));
-  // Plot overall.
-  const topNb = roadOf('N') ? roadOf('N')!.width : NB;
-  const leftNb = roadOf('W') ? roadOf('W')!.width : NB;
-  p.push(dimH(M.X(P.x), M.X(P.x + P.w), M.Y(P.y - topNb) - 3, `${mm(P.w)} (PLOT)`, 2.1));
-  p.push(dimV(M.Y(P.y), M.Y(P.y + P.d), M.X(P.x - leftNb) - 3, `${mm(P.d)} (PLOT)`, 2.1));
+  const sb = { N: f.setbacks.N.m, S: f.setbacks.S.m, W: f.setbacks.W.m, E: f.setbacks.E.m };
+  const S0 = f.setbacks;
+  if (sb.N > 0.05) p.push(dimV(M.Y(S0.N.to.y), M.Y(S0.N.from.y), M.X(S0.N.from.x), mm(sb.N), 1.8));
+  if (sb.S > 0.05) p.push(dimV(M.Y(S0.S.from.y), M.Y(S0.S.to.y), M.X(S0.S.from.x), mm(sb.S), 1.8));
+  if (sb.W > 0.05) p.push(dimH(M.X(S0.W.to.x), M.X(S0.W.from.x), M.Y(S0.W.from.y), mm(sb.W), 1.8));
+  if (sb.E > 0.05) p.push(dimH(M.X(S0.E.from.x), M.X(S0.E.to.x), M.Y(S0.E.from.y), mm(sb.E), 1.8));
+  // Plot: every side of the plot line when it is not a plain rectangle, else the overall size.
+  const rectangular = f.outline.length === 4 && f.outline.every((q) => (Math.abs(q.x - P.x) < 1e-6 || Math.abs(q.x - P.x - P.w) < 1e-6) && (Math.abs(q.y - P.y) < 1e-6 || Math.abs(q.y - P.y - P.d) < 1e-6));
+  if (rectangular) {
+    const topNb = roadOf('N') ? roadOf('N')!.width : NB;
+    const leftNb = roadOf('W') ? roadOf('W')!.width : NB;
+    p.push(dimH(M.X(P.x), M.X(P.x + P.w), M.Y(P.y - topNb) - 3, `${mm(P.w)} (PLOT)`, 2.1));
+    p.push(dimV(M.Y(P.y), M.Y(P.y + P.d), M.X(P.x - leftNb) - 3, `${mm(P.d)} (PLOT)`, 2.1));
+  } else {
+    const cx = f.outline.reduce((t, q) => t + q.x, 0) / f.outline.length;
+    const cy = f.outline.reduce((t, q) => t + q.y, 0) / f.outline.length;
+    f.outline.forEach((a, i) => {
+      const b = f.outline[(i + 1) % f.outline.length];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len < 0.3) return;
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      let n = { x: (b.y - a.y) / len, y: -(b.x - a.x) / len };
+      if ((mx - cx) * n.x + (my - cy) * n.y < 0) n = { x: -n.x, y: -n.y };
+      let deg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+      if (deg > 90) deg -= 180;
+      if (deg < -90) deg += 180;
+      // Inside the line, clear of the wall.
+      p.push(halo(M.X(mx) - n.x * 2.6, M.Y(my) - n.y * 2.6 + 0.6, mm(len), 1.9, { w: 700, rot: deg }));
+    });
+    p.push(halo(M.X(P.x + P.w / 2), M.Y(P.y) - (roadOf('N') ? roadOf('N')!.width * M.m : NB * M.m) - 3, `PLOT ${mm(P.w)} × ${mm(P.d)} OVERALL · ${f.outline.length} SIDES`, 1.8, { w: 600, c: INK2 }));
+  }
   // Garbage store.
   const gb = { x0: f.garbage.x, y0: f.garbage.y, x1: f.garbage.x + f.garbage.w, y1: f.garbage.y + f.garbage.d };
   p.push(rect(M, gb, { fill: '#fff', stroke: '#B42318', sw: 0.45 }) + rect(M, gb, { fill: 'url(#st-bin)', stroke: 'none' }));
