@@ -6,11 +6,11 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, MapPin, Route, Search, Square, Trash2, Wand2 } from 'lucide-react';
+import { Crosshair, LayoutGrid, MapPin, Route, Search, Square, Trash2, Undo2, Wand2 } from 'lucide-react';
 import type { LatLng, SiteConfig, SiteGeo } from '../../model/types';
-import { applyGeo, enu, polygonArea } from '../../model/siteGeo';
+import { applyGeo, enu, estimatePlot, polygonArea } from '../../model/siteGeo';
 import { Button, Dialog, Input, Segmented, Spinner, cx } from '../ui';
-import { fetchOsm } from './osm';
+import { fetchIsland, fetchOsm } from './osm';
 
 declare global {
   interface Window {
@@ -46,6 +46,20 @@ async function loadMaps(): Promise<any> {
 const MALE: LatLng = { lat: 4.1755, lng: 73.5093 };
 type Mode = 'pin' | 'plot' | 'road';
 const ll = (p: any): LatLng => ({ lat: p.lat(), lng: p.lng() });
+/** Metres between two nearby points. */
+const metres = (a: LatLng, b: LatLng) => {
+  const e = enu(a, b);
+  return Math.hypot(e.x, e.y);
+};
+/** Metres per screen pixel at a zoom level (web Mercator). */
+const mPerPx = (lat: number, zoom: number) => (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+/** The geo with the shape being drawn kept: a plot of 3+ corners, a road of 2+ points. */
+function withDraft(g: SiteGeo, mode: Mode, draft: LatLng[], name: string, width: number): SiteGeo {
+  if (mode === 'plot' && draft.length >= 3) return { ...g, plot: draft, plotSource: 'drawn' };
+  if (mode === 'road' && draft.length >= 2)
+    return { ...g, roads: [...g.roads, { id: `road${Date.now()}`, pts: draft, width, name: name.trim() || undefined, source: 'drawn' }] };
+  return g;
+}
 
 export function MapPicker({ open, onClose, site, location, onApply }: { open: boolean; onClose: () => void; site: SiteConfig; location: string; onApply: (s: SiteConfig) => void }) {
   const [geo, setGeo] = useState<SiteGeo>(() => site.geo ?? { center: MALE, zoom: 18, roads: [], buildings: [], northDeg: 0 });
@@ -138,10 +152,19 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     if (!m || !gm) return;
     overlays.current.forEach((o) => o.setMap(null));
     const o: any[] = [];
+    for (const c of geo.coast ?? []) o.push(new gm.Polyline({ map: m, path: c, strokeColor: '#7dd3fc', strokeOpacity: 0.9, strokeWeight: 2, clickable: false }));
     for (const b of geo.buildings) o.push(new gm.Polygon({ map: m, paths: b.pts, strokeColor: '#ffffff', strokeOpacity: 0.7, strokeWeight: 1, fillOpacity: 0.06, fillColor: '#ffffff', clickable: false }));
     for (const r of geo.roads)
       o.push(
-        new gm.Polyline({ map: m, path: r.pts, strokeColor: r.source === 'drawn' ? '#22d3ee' : '#facc15', strokeOpacity: 0.9, strokeWeight: 4, clickable: false }),
+        new gm.Polyline({
+          map: m,
+          path: r.pts,
+          strokeColor: r.source === 'drawn' ? '#22d3ee' : '#facc15',
+          strokeOpacity: r.source === 'drawn' ? 0.45 : 0.9,
+          // A drawn road shows at its width, so it can be checked against the image.
+          strokeWeight: r.source === 'drawn' && r.width ? Math.max(3, r.width / mPerPx(geo.center.lat, geo.zoom ?? 19)) : 4,
+          clickable: false,
+        }),
       );
     if (geo.plot && geo.plot.length >= 3) {
       const poly = new gm.Polygon({ map: m, paths: geo.plot, strokeColor: '#ef4444', strokeWeight: 2.5, fillColor: '#ef4444', fillOpacity: 0.15, editable: mode === 'plot', clickable: false });
@@ -153,14 +176,14 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
       o.push(
         mode === 'plot'
           ? new gm.Polygon({ map: m, paths: draft, strokeColor: '#f97316', strokeWeight: 2, fillColor: '#f97316', fillOpacity: 0.12, clickable: false })
-          : new gm.Polyline({ map: m, path: draft, strokeColor: '#22d3ee', strokeWeight: 3, clickable: false }),
+          : new gm.Polyline({ map: m, path: draft, strokeColor: '#22d3ee', strokeOpacity: 0.45, strokeWeight: Math.max(3, roadWidth / mPerPx(geo.center.lat, geo.zoom ?? 19)), clickable: false }),
       );
     for (const p of draft) o.push(new gm.Marker({ map: m, position: p, clickable: false, icon: { path: gm.SymbolPath.CIRCLE, scale: 4, fillColor: '#fff', fillOpacity: 1, strokeColor: '#111', strokeWeight: 1 } }));
     const pin = new gm.Marker({ map: m, position: geo.center, draggable: mode === 'pin', clickable: mode === 'pin', title: 'Site' });
     pin.addListener('dragend', (e: any) => setGeo((g) => ({ ...g, center: ll(e.latLng) })));
     o.push(pin);
     overlays.current = o;
-  }, [geo.buildings, geo.roads, geo.plot, geo.center, draft, mode]);
+  }, [geo.buildings, geo.roads, geo.coast, geo.plot, geo.center, geo.zoom, draft, mode, roadWidth]);
 
   const search = () => {
     const gm = window.google?.maps;
@@ -179,22 +202,38 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     setBusy('detect');
     setErr(null);
     try {
-      const r = await fetchOsm(geo.center);
-      setGeo((g) => {
-        const keepPlot = g.plot && g.plotSource === 'drawn';
-        return { ...g, roads: [...g.roads.filter((x) => x.source === 'drawn'), ...r.roads], buildings: r.buildings, osm: true, ...(keepPlot ? {} : r.plot ? { plot: r.plot, plotSource: 'osm' as const } : {}) };
-      });
+      // The island pack (whole island, with machine-detected buildings) first; else OpenStreetMap round the pin.
+      const isl = await fetchIsland(geo.center).catch(() => null);
+      const r = isl ?? (await fetchOsm(geo.center));
+      const roads = [...geo.roads.filter((x) => x.source === 'drawn'), ...r.roads];
+      const next: SiteGeo = { ...geo, roads, buildings: r.buildings, coast: r.coast.length ? r.coast : geo.coast, island: isl?.island ?? geo.island, osm: true };
+      // A plot: kept if drawn, else the mapped one, else one of the drawing's size placed against the nearest road.
+      let placed: string | null = null;
+      if (!(geo.plot && geo.plotSource === 'drawn')) {
+        if (r.plot) Object.assign(next, { plot: r.plot, plotSource: 'osm' as const });
+        else {
+          const a = estimatePlot(next, site.plot.w, site.plot.d);
+          Object.assign(next, { plot: a.plot, plotSource: a.auto ? ('auto' as const) : ('drawn' as const) });
+          placed = a.note;
+        }
+      }
+      setGeo(next);
       const named = [...new Set(r.roads.map((x) => x.name).filter(Boolean))];
+      const ml = isl ? isl.allBuildings.filter((b) => b.src === 'google' || b.src === 'microsoft').length : 0;
       setMsg(
-        `OpenStreetMap: ${r.roads.length} road${r.roads.length === 1 ? '' : 's'}${named.length ? ` (${named.slice(0, 3).join(', ')}${named.length > 3 ? '…' : ''})` : ''}, ${r.buildings.length} buildings. ` +
-          (r.plot ? 'Plot outline found; check it against the registry plan.' : 'No plot outline is mapped here: choose Plot and click its corners.'),
+        `${isl ? `${isl.island ?? 'Island'}: ${r.roads.length} road pieces, ${isl.allBuildings.length} buildings on the island (${ml} detected from imagery by Google or Microsoft)` : `OpenStreetMap: ${r.roads.length} roads, ${r.buildings.length} buildings`}${named.length ? `; ${named.slice(0, 3).join(', ')}${named.length > 3 ? '…' : ''}` : ''}${r.coast.length ? ', the shoreline' : ''}. ` +
+          (r.plot ? 'Plot outline found; check it against the registry plan.' : placed ? `${placed} Drag its corners onto the land.` : ''),
       );
-      if (!r.plot && !geo.plot) setMode('plot');
+      // The plot in view.
       const m = map.current;
-      if (m) {
-        m.panTo(geo.center);
+      const gm = window.google?.maps;
+      if (m && gm) {
+        const pts = next.plot ?? [next.center];
+        m.panTo({ lat: pts.reduce((t, p) => t + p.lat, 0) / pts.length, lng: pts.reduce((t, p) => t + p.lng, 0) / pts.length });
         if ((m.getZoom() ?? 0) < 19) m.setZoom(19);
       }
+      setMode('plot');
+
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'OpenStreetMap lookup failed.');
     } finally {
@@ -207,6 +246,16 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     setGeo((g) => ({ ...g, plot: draft, plotSource: 'drawn' }));
     setDraft([]);
   };
+  // Clicking the first corner again closes the plot.
+  useEffect(() => {
+    if (mode !== 'plot' || draft.length < 4) return;
+    const z = map.current?.getZoom() ?? 19;
+    if (metres(draft[0], draft[draft.length - 1]) < Math.max(0.6, 10 * mPerPx(draft[0].lat, z))) {
+      const corners = draft.slice(0, -1);
+      setGeo((g) => ({ ...g, plot: corners, plotSource: 'drawn' }));
+      setDraft([]);
+    }
+  }, [draft, mode]);
   const finishRoad = () => {
     if (draft.length < 2) return;
     setGeo((g) => ({ ...g, roads: [...g.roads, { id: `road${Date.now()}`, pts: draft, width: roadWidth, name: roadName.trim() || undefined, source: 'drawn' }] }));
@@ -214,17 +263,20 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
     setRoadName('');
   };
   const switchMode = (m: Mode) => {
+    // Keep what was being drawn rather than lose it.
+    setGeo((g) => withDraft(g, mode, draft, roadName, roadWidth));
+    if (mode === 'road' && draft.length >= 2) setRoadName('');
     setMode(m);
     setDraft([]);
   };
 
   const result = useMemo(() => {
     try {
-      return applyGeo(site, geo);
+      return applyGeo(site, withDraft(geo, mode, draft, roadName, roadWidth));
     } catch {
       return null;
     }
-  }, [site, geo]);
+  }, [site, geo, mode, draft, roadName, roadWidth]);
   const plotArea = geo.plot && geo.plot.length >= 3 ? polygonArea(geo.plot.map((p) => enu(geo.center, p))) : null;
   const drawnRoads = geo.roads.filter((r) => r.source === 'drawn');
   const apply = useCallback(() => {
@@ -239,7 +291,7 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
       onClose={onClose}
       wide
       title="Locate the plot on the map"
-      description="Satellite from Google Maps; roads and buildings from OpenStreetMap. Draw what the map does not have."
+      description="Satellite from Google Maps; roads, shoreline and buildings from OpenStreetMap, with Google and Microsoft building outlines (Overture Maps). Draw what the map does not have."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -279,6 +331,11 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
               { value: 'road', label: 'Draw road' },
             ]}
           />
+          {mode !== 'pin' && draft.length > 0 && (
+            <Button size="sm" variant="ghost" icon={<Undo2 className="h-3.5 w-3.5" />} onClick={() => setDraft((d) => d.slice(0, -1))}>
+              Undo point
+            </Button>
+          )}
           {mode === 'plot' && (
             <>
               {draft.length > 0 ? (
@@ -286,7 +343,21 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
                   Close plot ({draft.length})
                 </Button>
               ) : (
-                <span className="text-2xs text-ink-3">{geo.plot ? 'Drag the corners to adjust, or click to start again.' : 'Click each corner of the plot in turn.'}</span>
+                <span className="text-2xs text-ink-3">{geo.plot ? 'Drag the corners to adjust, or click to start a new outline.' : 'Click each corner of the plot in turn; click the first corner to close.'}</span>
+              )}
+              {draft.length === 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<LayoutGrid className="h-3.5 w-3.5" />}
+                  onClick={() => {
+                    const a = estimatePlot(geo, site.plot.w, site.plot.d);
+                    setGeo((g) => ({ ...g, plot: a.plot, plotSource: a.auto ? 'auto' : 'drawn' }));
+                    setMsg(`${a.note} Drag its corners onto the land.`);
+                  }}
+                >
+                  Place plot
+                </Button>
               )}
               {geo.plot && (
                 <Button size="sm" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setGeo((g) => ({ ...g, plot: undefined, plotSource: undefined }))}>
@@ -303,8 +374,9 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
                 <Input inputSize="sm" className="w-16" type="number" min={1} max={40} step={0.5} value={roadWidth} onChange={(e) => setRoadWidth(Math.max(1, Number(e.target.value) || 6))} />m
               </label>
               <Button size="sm" variant="ghost" icon={<Route className="h-3.5 w-3.5" />} onClick={finishRoad} disabled={draft.length < 2}>
-                Finish road
+                Finish road{draft.length ? ` (${draft.length})` : ''}
               </Button>
+              {draft.length === 0 && <span className="text-2xs text-ink-3">Click along the middle of the road, then Finish road.</span>}
             </>
           )}
           {mode === 'pin' && <span className="text-2xs text-ink-3">Click the plot, or drag the pin.</span>}

@@ -811,11 +811,16 @@ export interface SiteGeo {
   zoom?: number;
   /** Plot corners, in order (drawn on the satellite view or found on OpenStreetMap). */
   plot?: LatLng[];
-  plotSource?: 'osm' | 'drawn';
+  /** Where the outline came from: OpenStreetMap, drawn by hand, or estimated from roads and neighbouring buildings. */
+  plotSource?: 'osm' | 'drawn' | 'auto';
   /** Road centrelines; width in metres when tagged or entered. */
   roads: { id: string; pts: LatLng[]; width?: number; name?: string; kind?: string; source: 'osm' | 'drawn' }[];
   /** Building outlines nearby (OpenStreetMap). */
-  buildings: { pts: LatLng[]; levels?: number; height?: number }[];
+  buildings: { pts: LatLng[]; levels?: number; height?: number; src?: 'osm' | 'google' | 'microsoft' | 'other' }[];
+  /** The island's shoreline (OpenStreetMap coastline), as lines or closed rings. */
+  coast?: LatLng[][];
+  /** The island's name, when known. */
+  island?: string;
   /** Whether roads and buildings were looked up on OpenStreetMap (so a missing building means none is mapped). */
   osm?: boolean;
   /** Clockwise angle from plan up to true north, degrees. */

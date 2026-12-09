@@ -84,7 +84,8 @@ export function siteFacts(model: BuildingProject): SiteFacts {
     );
   const emptyN = neighbours.filter((n) => n.storeys === 0);
   if (emptyN.length) assumptions.push(`No building is mapped on the ${sidesTxt(emptyN)} (OpenStreetMap); confirm on site.`);
-  if (s.geo && s.geo.plotSource !== 'osm' && s.geo.plot) assumptions.push('Plot outline traced on the satellite image; confirm against the land registry plan.');
+  if (s.geo?.plot && s.geo.plotSource === 'auto') assumptions.push('Plot outline estimated from the roads and neighbouring buildings on the map; confirm against the land registry plan.');
+  else if (s.geo && s.geo.plotSource !== 'osm' && s.geo.plot) assumptions.push('Plot outline traced on the satellite image; confirm against the land registry plan.');
   if (!s.plotNumber) assumptions.push(s.geo ? 'Plot number to be confirmed from the land registry plan.' : 'Plot number and the plot’s position in its block to be confirmed from the land registry plan; the location plan is schematic.');
 
   // Garbage store: on the road side, in the corner away from the gate, clear of the building.
@@ -196,7 +197,7 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
   const s = getSite(model);
   const g = s.geo;
   const fr = geoFrame(s);
-  if (!g || !fr || (!g.roads.length && !g.buildings.length)) return null;
+  if (!g || !fr || (!g.roads.length && !g.buildings.length && !g.coast?.length)) return null;
   const P = f.plot;
   const W = A.w - COL_W - 6;
   const H = A.h - 10;
@@ -210,6 +211,9 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
   const p: string[] = [DEFS, `<clipPath id="st-loc"><rect x="${A.x}" y="${A.y}" width="${W}" height="${H}"/></clipPath>`, `<g clip-path="url(#st-loc)">`];
   p.push(RECT(A.x, A.y, W, H, { fill: '#FBFAF7', stroke: 'none' }));
   const roads = g.roads.map((r) => ({ ...r, w: r.width ?? KIND_WIDTH[r.kind ?? ''] ?? 6, pl: r.pts.map(fr.toPlan) }));
+  const coast = (g.coast ?? []).map((l) => l.map(fr.toPlan));
+  // The shoreline, where it comes into view.
+  for (const l of coast) p.push(`<polyline points="${pts(M, l)}" fill="none" stroke="#4A7FA7" stroke-width="0.5" stroke-dasharray="3 0.8"/>`);
   // Road edges first, then the surface over them, so crossings merge.
   for (const r of roads) p.push(`<polyline points="${pts(M, r.pl)}" fill="none" stroke="${INK3}" stroke-width="${(r.w * M.m + 0.35).toFixed(2)}" stroke-linejoin="round" stroke-linecap="round"/>`);
   for (const r of roads) p.push(`<polyline points="${pts(M, r.pl)}" fill="none" stroke="#ECEAE4" stroke-width="${(r.w * M.m).toFixed(2)}" stroke-linejoin="round" stroke-linecap="round"/>`);
@@ -245,7 +249,11 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
   p.push(halo(sx, sy + 4.5, 'SITE', 3, { w: 800, c: '#B42318' }));
   p.push(halo(sx, sy + 7.6, f.plotNumber ? `PLOT ${f.plotNumber}` : 'PLOT No. TO BE CONFIRMED', 1.8, { w: 600, c: '#B42318' }));
   p.push('</g>', RECT(A.x, A.y, W, H, { fill: 'none', stroke: INK3, sw: 0.2 }));
-  p.push(T(A.x, A.y + A.h - 1, `Roads and buildings from OpenStreetMap (© OpenStreetMap contributors), plot from the satellite image, ${f.location || 'island to be stated'}. Verify against the land registry plan.`, 1.75, { c: INK2 }));
+  if (coast.length) p.push(keyPlan(coast, roads.map((r) => r.pl), outline, { x0: c.x - hw, x1: c.x + hw, y0: c.y - hh, y1: c.y + hh }, A.x + W - 2, A.y + 2, Math.min(56, W * 0.3), Math.min(56, H * 0.38), f.location));
+  const ml = [...new Set(g.buildings.map((b) => b.src).filter((x) => x === 'google' || x === 'microsoft'))];
+  const credit = `Roads${coast.length ? ', shoreline' : ''} and buildings: © OpenStreetMap contributors${ml.includes('google') ? '; Google Open Buildings (CC BY 4.0)' : ''}${ml.includes('microsoft') ? '; Microsoft Building Footprints (ODbL)' : ''}${ml.length ? ', via Overture Maps' : ''}`;
+  const plotFrom = g.plotSource === 'auto' ? 'plot estimated from the roads and neighbouring buildings' : g.plotSource === 'osm' ? 'plot from OpenStreetMap' : 'plot from the satellite image';
+  p.push(T(A.x, A.y + A.h - 1, `${credit}. ${plotFrom[0].toUpperCase()}${plotFrom.slice(1)}, ${f.location || 'island to be stated'}. Verify against the land registry plan.`, 1.75, { c: INK2 }));
   p.push(
     notesColumn(
       [
@@ -269,8 +277,39 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
     { sym: 'block', label: 'The site (this application)' },
     { sym: 'dashed', color: INK3, label: 'Existing buildings, hatched' },
     { sym: 'note', label: 'Roads, drawn to their width' },
+    ...(coast.length ? [{ sym: 'dashed' as const, color: '#4A7FA7', label: 'Shoreline (OpenStreetMap)' }] : []),
   ];
   return { title: 'Location plan', body: p.join(''), legend, scale: M.scale, north: true };
+}
+
+/**
+ * The whole island at a small scale in the top-right corner of the location plan: shoreline,
+ * streets, the site as a red dot and the extent of the main view. (x1, y0) is its top-right.
+ */
+function keyPlan(coast: XY[][], roads: XY[][], site: XY[], view: Box, x1: number, y0: number, bw: number, bh: number, island: string): string {
+  const all = coast.flat();
+  const e = { x0: Math.min(...all.map((q) => q.x)), x1: Math.max(...all.map((q) => q.x)), y0: Math.min(...all.map((q) => q.y)), y1: Math.max(...all.map((q) => q.y)) };
+  const head = 5;
+  const k = Math.min((bw - 4) / Math.max(1, e.x1 - e.x0), (bh - head - 4) / Math.max(1, e.y1 - e.y0));
+  const w = (e.x1 - e.x0) * k + 4;
+  const h = (e.y1 - e.y0) * k + head + 4;
+  const ox = x1 - w;
+  const X = (x: number) => ox + 2 + (x - e.x0) * k;
+  const Y = (y: number) => y0 + head + 2 + (y - e.y0) * k;
+  const line = (l: XY[]) => l.map((q) => `${X(q.x).toFixed(2)},${Y(q.y).toFixed(2)}`).join(' ');
+  const o: string[] = [`<g>`, RECT(ox, y0, w, h, { fill: '#FFFFFF', stroke: INK3, sw: 0.2 })];
+  o.push(`<clipPath id="st-key"><rect x="${ox}" y="${y0 + head}" width="${w}" height="${h - head}"/></clipPath><g clip-path="url(#st-key)">`);
+  for (const l of coast) {
+    const ring = l.length > 3 && Math.hypot(l[0].x - l[l.length - 1].x, l[0].y - l[l.length - 1].y) < 1;
+    o.push(ring ? `<polygon points="${line(l)}" fill="#F3F0E8" stroke="#4A7FA7" stroke-width="0.3"/>` : `<polyline points="${line(l)}" fill="none" stroke="#4A7FA7" stroke-width="0.3"/>`);
+  }
+  for (const l of roads) o.push(`<polyline points="${line(l)}" fill="none" stroke="${INK3}" stroke-width="0.2"/>`);
+  o.push(`<rect x="${X(view.x0).toFixed(2)}" y="${Y(view.y0).toFixed(2)}" width="${((view.x1 - view.x0) * k).toFixed(2)}" height="${((view.y1 - view.y0) * k).toFixed(2)}" fill="none" stroke="${INK2}" stroke-width="0.25" stroke-dasharray="1 0.6"/>`);
+  const sx = site.reduce((a, q) => a + q.x, 0) / site.length;
+  const sy = site.reduce((a, q) => a + q.y, 0) / site.length;
+  o.push(`<circle cx="${X(sx).toFixed(2)}" cy="${Y(sy).toFixed(2)}" r="1.1" fill="#B42318" stroke="#FFFFFF" stroke-width="0.3"/>`, '</g>');
+  o.push(T(ox + 2, y0 + 3.4, `KEY PLAN${island ? ` · ${island.split(',')[0].trim().toUpperCase()}` : ''} · NTS`, 1.7, { w: 700, c: INK2 }), '</g>');
+  return o.join('');
 }
 
 function locationPage(f: SiteFacts): DrawnPage {

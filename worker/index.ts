@@ -3,7 +3,7 @@ import { handleAiProject } from './aiProject';
 import { handleAiReview } from './aiReview';
 import { handleAssets } from './assets';
 import { handleSettings } from './settings';
-import { handleMaps } from './maps';
+import { handleIslands, handleMaps } from './maps';
 import { handleAuth, requireUser } from './auth';
 import { Env, HttpError, json } from './http';
 import { handleProjects } from './projects';
@@ -64,6 +64,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path === '/api/ai/project') return await handleAiProject(env, req);
     if (path === '/api/settings') return await handleSettings(env, req, user);
     if (path === '/api/maps/config') return handleMaps(env, req);
+    if (path === '/api/islands/at') return await handleIslands(env, req);
     if (path === '/api/assets' || path.startsWith('/api/assets/')) return await handleAssets(env, req, user, path);
     throw new HttpError(404, 'not_found');
   } catch (err) {

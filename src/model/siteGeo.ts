@@ -276,3 +276,188 @@ export function applyGeo(site: SiteConfig, geo: SiteGeo): SiteConfig {
   next.neighbours = ns.length ? ns.map((n) => ({ side: n.side, storeys: n.storeys, height: Math.round(n.height * 10) / 10, assumed: !n.tagged, basis: 'map' as const })) : undefined;
   return next;
 }
+
+/**
+ * A plot of the drawing's size placed at the pin: frontage `w` along the nearest road (within
+ * 40 m), its front edge on the road edge, `d` deep away from the road. With no road near,
+ * squared to true north round the pin. The architect then drags the corners to the image.
+ */
+export function autoPlot(geo: SiteGeo, w: number, d: number): { plot: LatLng[]; road?: string } {
+  const o = geo.center;
+  let best: { dist: number; foot: XY; t: XY; half: number; name?: string } | null = null;
+  for (const r of geo.roads) {
+    const q = r.pts.map((p) => enu(o, p));
+    const half = (r.width ?? KIND_WIDTH[r.kind ?? ''] ?? 6) / 2;
+    for (let i = 0; i + 1 < q.length; i++) {
+      const a = q[i];
+      const b = q[i + 1];
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      if (L < 0.5) continue;
+      const t = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+      const s = Math.max(0, Math.min(L, -a.x * t.x - a.y * t.y));
+      const foot = { x: a.x + t.x * s, y: a.y + t.y * s };
+      const dist = Math.hypot(foot.x, foot.y);
+      if (dist <= 40 && (!best || dist < best.dist)) best = { dist, foot, t, half, name: r.name };
+    }
+  }
+  if (!best) {
+    const c = [
+      { x: -w / 2, y: d / 2 },
+      { x: w / 2, y: d / 2 },
+      { x: w / 2, y: -d / 2 },
+      { x: -w / 2, y: -d / 2 },
+    ];
+    return { plot: c.map((q) => fromEnu(o, q)) };
+  }
+  // Normal from the road towards the pin (either side of a road that runs through it: the left).
+  let n = { x: -best.t.y, y: best.t.x };
+  if (best.dist > 0.01 && -best.foot.x * n.x - best.foot.y * n.y < 0) n = { x: -n.x, y: -n.y };
+  const front = { x: best.foot.x + n.x * best.half, y: best.foot.y + n.y * best.half };
+  const c = [
+    { x: front.x - (best.t.x * w) / 2, y: front.y - (best.t.y * w) / 2 },
+    { x: front.x + (best.t.x * w) / 2, y: front.y + (best.t.y * w) / 2 },
+  ];
+  c.push({ x: c[1].x + n.x * d, y: c[1].y + n.y * d }, { x: c[0].x + n.x * d, y: c[0].y + n.y * d });
+  return { plot: c.map((q) => fromEnu(o, q)), road: best.name ?? 'the road' };
+}
+
+/**
+ * The plot estimated from the map: the land between the road in front, the road behind (half the
+ * block when the block holds two plots back to back) and the neighbouring buildings or side roads
+ * either side, split into plots about the drawing's frontage wide. Maldivian plots are walled and
+ * built close to their boundaries, so the neighbours' outlines mark the plot lines well enough to
+ * start from; the architect drags the corners to the image and the registry plan.
+ * Falls back to `autoPlot` (the drawing's size against the road) when no road is near.
+ */
+export function estimatePlot(geo: SiteGeo, w0: number, d0: number): { plot: LatLng[]; note: string; auto: boolean } {
+  const o = geo.center;
+  const segs: { a: XY; b: XY; half: number; name?: string }[] = [];
+  for (const r of geo.roads) {
+    const q = r.pts.map((p) => enu(o, p));
+    const half = (r.width ?? KIND_WIDTH[r.kind ?? ''] ?? 6) / 2;
+    for (let i = 0; i + 1 < q.length; i++) if (Math.hypot(q[i + 1].x - q[i].x, q[i + 1].y - q[i].y) > 0.3) segs.push({ a: q[i], b: q[i + 1], half, name: r.name });
+  }
+  // The road in front: the nearest within 40 m.
+  let front: { s: (typeof segs)[number]; foot: XY; t: XY; dist: number; score: number } | null = null;
+  for (const s of segs) {
+    const L = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y);
+    const t = { x: (s.b.x - s.a.x) / L, y: (s.b.y - s.a.y) / L };
+    const k = Math.max(0, Math.min(L, -s.a.x * t.x - s.a.y * t.y));
+    const foot = { x: s.a.x + t.x * k, y: s.a.y + t.y * k };
+    const dist = Math.hypot(foot.x, foot.y);
+    // Nearest wins, a named road by 2 m (a road drawn over a mapped one gives way to it).
+    const score = dist - (s.name ? 2 : 0);
+    if (dist <= 40 && (!front || score < front.score)) front = { s, foot, t, dist, score };
+  }
+  if (!front) {
+    const a = autoPlot(geo, w0, d0);
+    return { plot: a.plot, note: `No road within 40 m: a plot of the drawing's ${w0} × ${d0} m, square to north.`, auto: false };
+  }
+  const { foot, t } = front;
+  let n = { x: -t.y, y: t.x };
+  if (-foot.x * n.x - foot.y * n.y < 0) n = { x: -n.x, y: -n.y };
+  const U = (p: XY) => (p.x - foot.x) * t.x + (p.y - foot.y) * t.y;
+  const V = (p: XY) => (p.x - foot.x) * n.x + (p.y - foot.y) * n.y;
+  const pu = U({ x: 0, y: 0 });
+  const v0 = front.s.half;
+  const uv = segs.map((s) => ({ ...s, A: { x: U(s.a), y: V(s.a) }, B: { x: U(s.b), y: V(s.b) } }));
+  /** Where each road crosses the line V = v (u, half width), for roads at more than 45° to the front. */
+  const crossV = (v: number) =>
+    uv.flatMap((s) => {
+      if ((s.A.y - v) * (s.B.y - v) > 0 || s.A.y === s.B.y) return [];
+      const dx = s.B.x - s.A.x;
+      const dy = s.B.y - s.A.y;
+      if (Math.abs(dy) < Math.abs(dx)) return [];
+      return [{ u: s.A.x + ((v - s.A.y) / dy) * dx, half: s.half }];
+    });
+  /** Where each road crosses the line U = u (v, half width), for roads at less than 45° to the front. */
+  const crossU = (u: number) =>
+    uv.flatMap((s) => {
+      if ((s.A.x - u) * (s.B.x - u) > 0 || s.A.x === s.B.x) return [];
+      const dx = s.B.x - s.A.x;
+      const dy = s.B.y - s.A.y;
+      if (Math.abs(dx) < Math.abs(dy)) return [];
+      return [{ v: s.A.y + ((u - s.A.x) / dx) * dy, half: s.half }];
+    });
+  // Depth: to the road behind, or half of it for plots back to back; else the drawing's.
+  const backs = [pu - 3, pu, pu + 3]
+    .map((u) => Math.min(...crossU(u).filter((c) => c.v > v0 + 4).map((c) => c.v - c.half)))
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const block = backs.length ? backs[Math.floor(backs.length / 2)] - v0 : null;
+  let depth = d0;
+  let depthNote = `the drawing's depth of ${d0} m`;
+  if (block && block <= 90) {
+    const half = block / 2;
+    const useHalf = Math.abs(Math.log(half / d0)) < Math.abs(Math.log(block / d0)) && half >= 8;
+    depth = useHalf ? half : block;
+    depthNote = useHalf ? `half the block to the road behind (${block.toFixed(1)} m: plots back to back)` : `the road behind (${block.toFixed(1)} m)`;
+  }
+  const vm = v0 + depth / 2;
+  // Side roads.
+  const sides = crossV(vm);
+  let left = Math.max(-Infinity, ...sides.filter((c) => c.u < pu).map((c) => c.u + c.half));
+  let right = Math.min(Infinity, ...sides.filter((c) => c.u > pu).map((c) => c.u - c.half));
+  const roadL = Number.isFinite(left);
+  const roadR = Number.isFinite(right);
+  // Buildings in the strip, as spans along the road.
+  const spans = geo.buildings
+    .map((b) => {
+      const q = b.pts.map((p) => enu(o, p));
+      const us = q.map(U);
+      const vs = q.map(V);
+      return { u0: Math.min(...us), u1: Math.max(...us), v0: Math.min(...vs), v1: Math.max(...vs) };
+    })
+    .filter((s) => {
+      const ov = Math.min(s.v1, v0 + depth) - Math.max(s.v0, v0);
+      return ov > 0.4 * Math.min(depth, s.v1 - s.v0) && s.u1 > pu - 60 && s.u0 < pu + 60;
+    });
+  const own = spans.find((s) => s.u0 <= pu && s.u1 >= pu);
+  const lo = own ? own.u0 + 0.5 : pu;
+  const hi = own ? own.u1 - 0.5 : pu;
+  const uL = Math.max(-Infinity, ...spans.filter((s) => s !== own && s.u1 <= lo).map((s) => s.u1));
+  const uR = Math.min(Infinity, ...spans.filter((s) => s !== own && s.u0 >= hi).map((s) => s.u0));
+  left = Math.max(left, uL);
+  right = Math.min(right, uR);
+  // Only a neighbour or side road near the pin bounds the plot; across open land, the drawing's frontage.
+  const reach = 2.5 * w0;
+  if (pu - left > reach) left = -Infinity;
+  if (right - pu > reach) right = Infinity;
+  let a: number;
+  let b: number;
+  let widthNote: string;
+  const what = (_road: boolean, bld: number, l: number) => (Number.isFinite(bld) && bld === l ? 'the neighbouring building' : 'the side road');
+  if (Number.isFinite(left) && Number.isFinite(right)) {
+    const gap = right - left;
+    const k = Math.max(1, Math.round(gap / w0));
+    const slot = gap / k;
+    const i = Math.min(k - 1, Math.max(0, Math.floor((pu - left) / slot)));
+    [a, b] = [left + i * slot, left + (i + 1) * slot];
+    widthNote = `${k > 1 ? `one of ${k} plots in the ${gap.toFixed(1)} m` : 'the land'} between ${what(roadL, uL, left)} and ${what(roadR, uR, right)}`;
+  } else if (Number.isFinite(left)) {
+    const i = Math.max(0, Math.floor((pu - left) / w0));
+    [a, b] = [left + i * w0, left + (i + 1) * w0];
+    widthNote = `the drawing's frontage from ${what(roadL, uL, left)}`;
+  } else if (Number.isFinite(right)) {
+    const i = Math.max(0, Math.floor((right - pu) / w0));
+    [a, b] = [right - (i + 1) * w0, right - i * w0];
+    widthNote = `the drawing's frontage from ${what(roadR, uR, right)}`;
+  } else {
+    [a, b] = [pu - w0 / 2, pu + w0 / 2];
+    widthNote = "the drawing's frontage, centred on the pin";
+  }
+  // The building at the pin stays whole inside its plot.
+  if (own) {
+    a = Math.max(Number.isFinite(left) ? left : -Infinity, Math.min(a, own.u0 - 0.3));
+    b = Math.min(Number.isFinite(right) ? right : Infinity, Math.max(b, own.u1 + 0.3));
+    if (own.v1 > v0 + depth && own.v1 - v0 < 1.6 * depth) depth = own.v1 - v0 + 0.3;
+  }
+  const at = (u: number, v: number) => fromEnu(o, { x: foot.x + t.x * u + n.x * v, y: foot.y + t.y * u + n.y * v });
+  const plot = [at(a, v0), at(b, v0), at(b, v0 + depth), at(a, v0 + depth)];
+  const road = front.s.name ?? 'the road';
+  return {
+    plot,
+    note: `Plot estimated ${(b - a).toFixed(1)} × ${depth.toFixed(1)} m facing ${road}: ${widthNote}, ${depthNote}.`,
+    auto: true,
+  };
+}

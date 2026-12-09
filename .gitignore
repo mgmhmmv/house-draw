@@ -10,3 +10,5 @@ tsconfig.tsbuildinfo
 node_modules
 .wrangler/
 .dev.vars
+.cache/
+__pycache__/
