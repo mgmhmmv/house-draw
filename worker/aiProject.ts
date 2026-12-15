@@ -48,6 +48,8 @@ PLANNING RULES. Plan every house to these before you draw a room. They are the p
 - Site: front (street) setback ≥ 1.0 m for the gate and entrance path (1.5 m between gate and house), rear ≥ 1.0 m, sides 0.6 m where the plot allows. Keep a garbage storage area by the gate on the street side and space for a vehicle or motorbikes if asked. Boundary wall 1.8 m.
 - Privacy and climate: bedrooms away from the street and the entrance; living and porch to the street; shade the west; prayer room facing the Qibla (north-west in the Maldives, about 300°) when one is asked for.
 
+WORKING WITH THE ENGINEER: after you propose a design, the practice's structural engineer reviews it against the app's BS 8110 frame design and may send back items marked MUST or SHOULD. Treat the engineer as your colleague: resolve every MUST by changing the layout; take each SHOULD unless it breaks the client's brief, and then say why. Keep everything that was right, call design_house with the full revised design, mention the main structural changes in the planning note, and answer every item in planning.engineer. Do not ask the client questions in reply to an engineer's review.
+
 Always reply by calling exactly one tool (ask_clarification or design_house), never with plain text.
 Reasoning: in "reasoning" write a full planning note an architect would give the client, 180-350 words, in plain paragraphs: (1) what the brief asks for and what you assumed; (2) the site: plot, setbacks, entrance and orientation; (3) zoning floor by floor and why each room is where it is; (4) circulation and the stair; (5) ventilation and daylight; (6) wet-area stacking and the structural grid. Then fill "planning": every requirement of the brief with how the design meets it, and every PLANNING RULE above with the value this design achieves. Be truthful: if a rule is not met, say so and why.`;
 
@@ -92,6 +94,7 @@ const TOOLS = [
           properties: {
             brief: { type: 'array', items: { type: 'object', properties: { requirement: { type: 'string' }, response: { type: 'string' } }, required: ['requirement', 'response'] }, description: 'Every requirement in the brief and answers, and how the design meets it.' },
             rules: { type: 'array', items: { type: 'object', properties: { rule: { type: 'string' }, design: { type: 'string' }, met: { type: 'boolean' } }, required: ['rule', 'design', 'met'] }, description: 'Each planning rule with the value this design achieves.' },
+            engineer: { type: 'array', items: { type: 'object', properties: { topic: { type: 'string' }, response: { type: 'string' }, accepted: { type: 'boolean' } }, required: ['topic', 'response', 'accepted'] }, description: "Only after a structural engineer's review: your answer to each of the engineer's items, what you changed, or why not." },
           },
           required: ['brief', 'rules'],
         },
@@ -180,7 +183,7 @@ interface RoomIn {
   w: number;
   d: number;
 }
-interface DesignIn {
+export interface DesignIn {
   attached_baths?: string;
   plot: { width: number; depth: number };
   offset: { x: number; y: number };
@@ -271,10 +274,13 @@ export interface RuleCheck {
 export function ruleChecks(d: DesignIn): RuleCheck[] {
   const out: RuleCheck[] = [];
   if (!d?.floors?.length || !d.plot) return out;
+  // The model sometimes sends numbers as strings: read them as numbers, and skip the site rules if they are not.
+  d = { ...d, plot: { width: Number(d.plot.width), depth: Number(d.plot.depth) }, offset: { x: Number(d.offset?.x ?? 0), y: Number(d.offset?.y ?? 0) } };
+  if (![d.plot.width, d.plot.depth, d.offset.x, d.offset.y].every(Number.isFinite)) out.push({ rule: 'Plot and setbacks', value: 'The plot size or the building position is missing', ok: false });
   const f2 = (n: number) => n.toFixed(2);
   const floors = d.floors.map((f) => ({ ...f, rooms: (f.rooms ?? []).filter((r) => r.w > 0 && r.d > 0) }));
   const box = (rooms: RoomIn[]) => ({ x0: Math.min(...rooms.map((r) => r.x)), y0: Math.min(...rooms.map((r) => r.y)), x1: Math.max(...rooms.map((r) => r.x + r.w)), y1: Math.max(...rooms.map((r) => r.y + r.d)) });
-  const g = floors[0].rooms.length ? box(floors[0].rooms) : null;
+  const g = floors[0].rooms.length && Number.isFinite(d.plot.width + d.plot.depth + d.offset.x + d.offset.y) ? box(floors[0].rooms) : null;
   if (g) {
     const west = d.offset.x + g.x0;
     const north = d.offset.y + g.y0;
@@ -345,6 +351,8 @@ export function ruleChecks(d: DesignIn): RuleCheck[] {
   }
   return out;
 }
+
+export type DesignForChecks = DesignIn;
 
 type Msg = { role: 'user' | 'assistant'; content: string };
 

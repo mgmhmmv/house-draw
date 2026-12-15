@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ArrowUp, Sparkles } from 'lucide-react';
+import { ArrowUp, HardHat, PenTool, Sparkles } from 'lucide-react';
 import { Button, cx, Spinner } from '../ui';
-import type { AiDesign } from '../lib/buildFromDesign';
+import { buildFromDesign, type AiDesign } from '../lib/buildFromDesign';
+import { engineerFacts } from '../lib/engineerFacts';
 import { ROOM_TINT } from '../drawing/style';
 
 interface Question {
@@ -10,6 +11,22 @@ interface Question {
   options: string[];
 }
 type Turn = { role: 'user' | 'assistant'; text: string };
+interface ReviewItem {
+  topic: string;
+  severity: 'must' | 'should';
+  finding: string;
+  request: string;
+}
+interface Review {
+  verdict: 'approve' | 'revise';
+  summary: string;
+  items: ReviewItem[];
+}
+/** One message in the architect–engineer exchange. */
+type Post = { who: 'engineer'; round: number; review: Review } | { who: 'architect'; round: number; text: string; answers: { topic: string; response: string; accepted: boolean }[] };
+
+/** Rounds of engineer review; the architect revises after each one that is not approved. */
+const ROUNDS = 3;
 
 /**
  * New project from a description: the AI architect reasons about the brief, asks for what it
@@ -27,33 +44,92 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
   const [checks, setChecks] = useState<Check[]>([]);
   const [change, setChange] = useState('');
 
+  const [thread, setThread] = useState<Post[]>([]);
+  const [phase, setPhase] = useState('');
+
+  const architect = async (next: Turn[]) => {
+    const r = await fetch('/api/ai/project', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ known, turns: next }) });
+    const j = await r.json().catch(() => ({ ok: false, error: 'The architect did not reply.' }));
+    if (!j.ok) throw new Error(j.error === 'NO_CLAUDE_KEY' ? 'AI is not set up on this server.' : typeof j.error === 'string' && j.error.length < 200 ? j.error : 'The architect could not answer. Try again.');
+    return j;
+  };
+
+  /**
+   * The engineer reviews the frame the engine designs for the layout; the architect revises until
+   * the engineer approves or the rounds run out. Each step is shown as it happens.
+   */
+  const review = async (first: { design: AiDesign; warnings: string[]; checks: Check[] }, history: Turn[]) => {
+    let cur = first;
+    let turnsNow = history;
+    const posts: Post[] = [];
+    const brief = history.filter((t) => t.role === 'user').map((t) => t.text).join('\n\n');
+    const log: string[] = [];
+    for (let round = 1; round <= ROUNDS; round++) {
+      setPhase(`Engineer reviewing the frame (round ${round})…`);
+      let facts = '';
+      try {
+        facts = engineerFacts(buildFromDesign(cur.design, { title: known['Project name'] || cur.design.name, client: known.Client ?? '', location: known.Location ?? '' }));
+      } catch (e) {
+        facts = `The engine could not build this layout: ${e instanceof Error ? e.message : 'unknown error'}.`;
+      }
+      const r = await fetch('/api/ai/engineer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ design: cur.design, facts, brief, history: log.join('\n\n'), round }) });
+      const j = await r.json().catch(() => ({ ok: false }));
+      if (!j.ok) {
+        setError('The engineer could not review this design; you can still build it.');
+        break;
+      }
+      const rv = j.review as Review;
+      rv.items = rv.items ?? [];
+      posts.push({ who: 'engineer', round, review: rv });
+      setThread([...posts]);
+      log.push(`Engineer, round ${round} (${rv.verdict}): ${rv.summary}\n${rv.items.map((i) => `- [${i.severity.toUpperCase()}] ${i.topic}: ${i.finding} → ${i.request}`).join('\n')}`);
+      if (rv.verdict === 'approve' || !rv.items.length || round === ROUNDS) break;
+      setPhase(`Architect revising for the engineer (round ${round})…`);
+      const ask: Turn = { role: 'user', text: `STRUCTURAL ENGINEER'S REVIEW, round ${round}:\n${rv.summary}\n${rv.items.map((i) => `- [${i.severity.toUpperCase()}] ${i.topic}: ${i.finding} Request: ${i.request}`).join('\n')}\n\nRevise the design for the engineer and answer every item in planning.engineer.` };
+      const next = [...turnsNow, ask];
+      const a = await architect(next);
+      if (a.kind !== 'design') break;
+      cur = { design: a.design, warnings: a.warnings ?? [], checks: a.checks ?? [] };
+      turnsNow = [...next, { role: 'assistant', text: `Proposed design (JSON):\n${JSON.stringify(a.design)}` }];
+      const answers = a.design.planning?.engineer ?? [];
+      posts.push({ who: 'architect', round, text: a.design.summary, answers });
+      log.push(`Architect, round ${round}: ${answers.map((x: { topic: string; response: string }) => `${x.topic}: ${x.response}`).join('; ')}`);
+      setThread([...posts]);
+      setDesign(cur.design);
+      setWarnings(cur.warnings);
+      setChecks(cur.checks);
+      setTurns(turnsNow);
+    }
+    setPhase('');
+  };
+
   const send = async (next: Turn[]) => {
     setBusy(true);
     setError('');
     try {
-      const r = await fetch('/api/ai/project', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ known, turns: next }) });
-      const j = await r.json().catch(() => ({ ok: false, error: 'The architect did not reply.' }));
-      if (!j.ok) {
-        setError(j.error === 'NO_CLAUDE_KEY' ? 'AI is not set up on this server.' : typeof j.error === 'string' && j.error.length < 200 ? j.error : 'The architect could not answer. Try again.');
-        return;
-      }
+      const j = await architect(next);
       if (j.kind === 'questions') {
         setAsk({ reasoning: j.reasoning ?? '', known: j.known, questions: j.questions ?? [] });
         setAnswers({});
         setDesign(null);
+        setThread([]);
         setTurns([...next, { role: 'assistant', text: `${j.reasoning ?? ''}\nQuestions:\n${(j.questions ?? []).map((q: Question) => `- ${q.question}`).join('\n')}` }]);
       } else {
+        const withDesign: Turn[] = [...next, { role: 'assistant', text: `Proposed design (JSON):\n${JSON.stringify(j.design)}` }];
         setAsk(null);
         setDesign(j.design);
         setWarnings(j.warnings ?? []);
         setChecks(j.checks ?? []);
         setChange('');
-        setTurns([...next, { role: 'assistant', text: `Proposed design (JSON):\n${JSON.stringify(j.design)}` }]);
+        setThread([]);
+        setTurns(withDesign);
+        await review({ design: j.design, warnings: j.warnings ?? [], checks: j.checks ?? [] }, withDesign);
       }
-    } catch {
-      setError('Could not reach the architect. Check the connection and try again.');
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : 'Could not reach the architect. Check the connection and try again.');
     } finally {
       setBusy(false);
+      setPhase('');
     }
   };
 
@@ -127,9 +203,10 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
         </div>
       )}
 
-      {design && !busy && (
+      {design && (
         <div className="space-y-4 animate-fade-up">
           <Reasoning text={design.reasoning} />
+          <TeamThread posts={thread} />
           <Planning design={design} checks={checks} />
           <div>
             <p className="text-[15px] font-semibold">{design.name}</p>
@@ -160,10 +237,10 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
               className="h-10 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-3 text-[14px] outline-none placeholder:text-ink-3 focus:border-accent"
             />
             <div className="flex gap-2">
-              <Button variant="secondary" onClick={refine} disabled={!change.trim()}>
+              <Button variant="secondary" onClick={refine} disabled={!change.trim() || busy}>
                 Change
               </Button>
-              <Button variant="primary" loading={building} onClick={() => onBuild(design)}>
+              <Button variant="primary" loading={building} disabled={busy} onClick={() => onBuild(design)}>
                 Build project
               </Button>
             </div>
@@ -171,17 +248,17 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
         </div>
       )}
 
-      {busy && <Working design={!!ask || !!design || turns.length > 1} />}
+      {busy && <Working design={!!ask || !!design || turns.length > 1} phase={phase} />}
       {error && <p className="text-[13px] text-danger">{error}</p>}
     </div>
   );
 }
 
-function Working({ design }: { design?: boolean }) {
+function Working({ design, phase }: { design?: boolean; phase?: string }) {
   return (
     <div className="flex items-center gap-2.5 text-[13px] text-ink-2">
       <Spinner className="h-4 w-4" />
-      {design ? 'Designing the layout… this can take a minute.' : 'Reading the brief…'}
+      {phase || (design ? 'Designing the layout… this can take a minute.' : 'Reading the brief…')}
     </div>
   );
 }
@@ -207,6 +284,67 @@ function Reasoning({ text }: { text: string }) {
             <p key={i}>{p}</p>
           ))}
       </div>
+    </div>
+  );
+}
+
+/** The architect and the engineer working the design through, round by round. */
+function TeamThread({ posts }: { posts: Post[] }) {
+  if (!posts.length) return null;
+  const last = posts[posts.length - 1];
+  const settled = last.who === 'engineer' && last.review.verdict === 'approve';
+  return (
+    <div className="rounded-[12px] border border-line px-3.5 py-3">
+      <p className="mb-2.5 flex items-center justify-between gap-2 text-2xs font-medium uppercase tracking-wide text-ink-3">
+        <span>Architect × engineer review</span>
+        {last.who === 'engineer' && <span className={cx('rounded-full px-2 py-0.5 normal-case tracking-normal', settled ? 'bg-ok/15 text-ok' : 'bg-warn/15 text-warn')}>{settled ? 'Engineer approved' : `${last.review.items.filter((i) => i.severity === 'must').length} must · ${last.review.items.filter((i) => i.severity === 'should').length} should open`}</span>}
+      </p>
+      <ol className="space-y-3">
+        {posts.map((p, i) => (
+          <li key={i} className="flex gap-2.5">
+            <span className={cx('mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full', p.who === 'engineer' ? 'bg-warn/15 text-warn' : 'bg-accent-soft text-accent')}>
+              {p.who === 'engineer' ? <HardHat className="h-3.5 w-3.5" /> : <PenTool className="h-3.5 w-3.5" />}
+            </span>
+            <div className="min-w-0 flex-1 text-[13px] leading-snug">
+              <p className="font-medium text-ink">
+                {p.who === 'engineer' ? 'Structural engineer' : 'Architect'} <span className="font-normal text-ink-3">· round {p.round}{p.who === 'engineer' ? (p.review.verdict === 'approve' ? ' · approved' : ' · asks for changes') : ' · revised'}</span>
+              </p>
+              {p.who === 'engineer' ? (
+                <>
+                  <p className="mt-0.5 text-ink-2">{p.review.summary}</p>
+                  {!!p.review.items.length && (
+                    <ul className="mt-1.5 space-y-1.5">
+                      {p.review.items.map((it, j) => (
+                        <li key={j} className="rounded-[10px] bg-sunken px-2.5 py-1.5">
+                          <span className={cx('mr-1.5 rounded px-1 py-px text-[10px] font-semibold uppercase', it.severity === 'must' ? 'bg-danger/15 text-danger' : 'bg-warn/15 text-warn')}>{it.severity}</span>
+                          <span className="font-medium text-ink">{it.topic}.</span> <span className="text-ink-2">{it.finding}</span>
+                          <span className="mt-0.5 block text-ink">→ {it.request}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p className="mt-0.5 text-ink-2">{p.text}</p>
+                  {!!p.answers.length && (
+                    <ul className="mt-1.5 space-y-1">
+                      {p.answers.map((a, j) => (
+                        <li key={j} className="flex gap-1.5 text-ink-2">
+                          <Mark ok={a.accepted ? true : null} />
+                          <span>
+                            <span className="font-medium text-ink">{a.topic}:</span> {a.response}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }

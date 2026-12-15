@@ -29,7 +29,7 @@ export interface AiDesign {
   attached_baths?: 'all' | 'some' | 'none';
   reasoning: string;
   /** How the design answers the brief and the planning rules, in the architect's words. */
-  planning?: { brief?: { requirement: string; response: string }[]; rules?: { rule: string; design: string; met: boolean }[] };
+  planning?: { brief?: { requirement: string; response: string }[]; rules?: { rule: string; design: string; met: boolean }[]; engineer?: { topic: string; response: string; accepted: boolean }[] };
   name: string;
   summary: string;
   plot: { width: number; depth: number };
