@@ -74,6 +74,8 @@ export interface SheetInfo {
   north: boolean;
   /** True north, clockwise from up on the plans (degrees); 0 when the site is not on the map. */
   northDeg?: number;
+  /** Qibla, clockwise from true north (degrees), drawn on the north point when the site is located. */
+  qiblaDeg?: number;
 }
 
 /** The drawing to place: markup in its own units, its extent, and how to scale it. */
@@ -340,8 +342,17 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
     const na = (nd * Math.PI) / 180;
     parts.push(`<path d="M ${cx} ${cy - 4} L ${cx + 1.8} ${cy + 2.8} L ${cx} ${cy + 1.7} L ${cx - 1.8} ${cy + 2.8} Z" fill="${INK}"${nd ? ` transform="rotate(${nd.toFixed(1)} ${cx} ${cy})"` : ''}/>`);
     parts.push(t(cx + 5.8 * Math.sin(na), cy - 5.8 * Math.cos(na) + (nd ? 0.8 * (1 - Math.cos(na)) : 0), 'N', 2.2, { w: 700, a: 'middle' }));
+    if (info.qiblaDeg != null) {
+      // Qibla: a thin line from the centre with a small head, and its bearing under the circle.
+      const qa = ((nd + info.qiblaDeg) * Math.PI) / 180;
+      const qx = cx + 4.6 * Math.sin(qa);
+      const qy = cy - 4.6 * Math.cos(qa);
+      parts.push(`<line x1="${cx}" y1="${cy}" x2="${qx.toFixed(2)}" y2="${qy.toFixed(2)}" stroke="${INK2}" stroke-width="0.25" stroke-dasharray="0.8 0.4"/>`);
+      parts.push(`<circle cx="${qx.toFixed(2)}" cy="${qy.toFixed(2)}" r="0.45" fill="${INK2}"/>`);
+      parts.push(t(cx, cy + 6.6, `QIBLA ${info.qiblaDeg.toFixed(1)}°`, 1.35, { w: 600, a: 'middle', c: INK2 }));
+    }
   }
-  y += 2.6;
+  y += info.north && info.qiblaDeg != null ? 3.8 : 2.6;
   parts.push(hline(y));
 
   // Reference grid (3 rows × 3 cells), then drawing number, then status.

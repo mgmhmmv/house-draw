@@ -301,6 +301,13 @@ export function dimensionChains(level: FloorLevel, geo: PlanGeometry, plot?: { x
 
 /** Millimetres, grouped the way drawings print them: 14 500. */
 export const fmtMM = (m: number) => Math.round(m * 1000).toLocaleString('en-US').replace(/,/g, '\u2009');
+/** Feet and inches in brackets, as Maldivian sets print under the millimetres: [69'-3"], [12']. */
+export const fmtFtIn = (m: number) => {
+  const inch = Math.round(Math.abs(m) / 0.0254);
+  const ft = Math.floor(inch / 12);
+  const i = inch % 12;
+  return i ? `[${ft}'-${i}"]` : `[${ft}']`;
+};
 
 /** Nearest wall to a point within `maxDist`, with the parametric position along it. */
 export function nearestWall(level: FloorLevel, p: Vec, maxDist = 0.6): { wall: Wall; t: number; d: number } | null {

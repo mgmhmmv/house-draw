@@ -461,3 +461,19 @@ export function estimatePlot(geo: SiteGeo, w0: number, d0: number): { plot: LatL
     auto: true,
   };
 }
+
+/** The Kaaba, Makkah (WGS84). */
+const KAABA = { lat: 21.422487, lng: 39.826206 };
+/**
+ * Qibla: initial great-circle bearing from the site to the Kaaba, degrees clockwise from true
+ * north. Maldivian sets print it on the north point ("GIBLA BEARING 301.011").
+ */
+export function qiblaBearing(at: { lat: number; lng: number }): number {
+  const rad = Math.PI / 180;
+  const f1 = at.lat * rad;
+  const f2 = KAABA.lat * rad;
+  const dl = (KAABA.lng - at.lng) * rad;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  return ((Math.atan2(y, x) / rad) % 360 + 360) % 360;
+}

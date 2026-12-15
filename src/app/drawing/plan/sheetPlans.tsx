@@ -13,7 +13,7 @@ import { siteLayout } from '../model3d/site';
 import { assetFor } from '../assets/catalog';
 import { assetPlan } from '../assets/render';
 import { PlanPrims } from '../assets/PlanSymbol';
-import { buildPlanGeometry, fmtMM } from './kernel';
+import { buildPlanGeometry, fmtFtIn, fmtMM } from './kernel';
 import { INK, INK_2, INK_3, MEP_COLOR, WEIGHT } from '../style';
 
 const NS = 'non-scaling-stroke' as const;
@@ -228,6 +228,17 @@ function Dim({ a, b, size, vertical }: { a: P; b: P; size: number; vertical?: bo
         style={{ fontVariantNumeric: 'tabular-nums' }}
       >
         {fmtMM(len)}
+      </text>
+      <text
+        x={vertical ? m.x - 0.12 : m.x}
+        y={vertical ? m.y : m.y + size * 1.05}
+        fontSize={size * 0.82}
+        fill={INK_2}
+        textAnchor="middle"
+        transform={vertical ? `rotate(-90 ${m.x - 0.12} ${m.y})` : undefined}
+        dy={vertical ? size * 0.95 : 0}
+      >
+        {fmtFtIn(len)}
       </text>
     </g>
   );

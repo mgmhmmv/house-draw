@@ -16,7 +16,7 @@ import { assetModel } from '../assets/render';
 import { buildFrame } from '../model3d/faces';
 import { defaultSections, ELEVATIONS, project, sectionDrawing, uAt, type Drawing } from '../model3d/project';
 import { levelBounds } from '../model3d/faces';
-import { fmtMM } from '../plan/kernel';
+import { fmtFtIn, fmtMM } from '../plan/kernel';
 import { buildStructure, disposeStructure } from '../three/structureModel';
 import { structureSolids } from '../../../engine/structureSolids';
 import { composeSheet, placeDrawing, PAPER as SHEET, type SheetInfo } from '../../../export/sheet';
@@ -657,9 +657,16 @@ function DrawingView({ p, k, fs, info }: { p: Placed; k: number; fs: (paper: num
             );
           }
           return (
-            <text key={i} x={dimX - textSize * 0.5} y={m} transform={`rotate(-90 ${dimX - textSize * 0.5} ${m})`} textAnchor="middle" fontSize={textSize} fill={INK_2} stroke="none" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {fmtMM(len)}
-            </text>
+            <g key={i}>
+              <text x={dimX - textSize * 0.5} y={m} transform={`rotate(-90 ${dimX - textSize * 0.5} ${m})`} textAnchor="middle" fontSize={textSize} fill={INK_2} stroke="none" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {fmtMM(len)}
+              </text>
+              {len * k >= fmtFtIn(len).length * textSize * 0.5 * k + 6 && (
+                <text x={dimX + textSize * 1.05} y={m} transform={`rotate(-90 ${dimX + textSize * 1.05} ${m})`} textAnchor="middle" fontSize={textSize * 0.82} fill={INK_3} stroke="none">
+                  {fmtFtIn(len)}
+                </text>
+              )}
+            </g>
           );
         })}
       </g>

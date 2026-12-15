@@ -1,4 +1,5 @@
 import { getSite } from '../../model/types';
+import { qiblaBearing } from '../../model/siteGeo';
 /**
  * Printing sheets with the title-block sidebar: capture what a sheet draws, fill in the title
  * block from the project, studio and billing, and compose A3 pages.
@@ -22,6 +23,7 @@ const SHEET_META: Record<string, { title: string; discipline: string; north: boo
   'A-201': { title: 'Elevations', discipline: 'Architectural', north: false },
   'A-301': { title: 'Sections', discipline: 'Architectural', north: false },
   'S-101': { title: 'Structural plan', discipline: 'Structural', north: true },
+  'A-401': { title: 'Schedules & details', discipline: 'Architectural', north: false },
   'S-201': { title: 'Structural drawings', discipline: 'Structural', north: false },
   'R-101': { title: 'Roof plan', discipline: 'Architectural', north: true },
   'M-101': { title: 'Water & electrical plan', discipline: 'MEP', north: true },
@@ -184,9 +186,9 @@ export function legendFor(sheetId: string, model: BuildingProject, levelIndex = 
 const INK_HEX = '#1A1917';
 
 /** Sheets that have a drawing worth printing, in set order. */
-export const PRINTABLE = ['A-100', 'A-101', 'R-101', 'A-201', 'A-301', 'S-101', 'S-201', 'M-101', 'D-101', 'E-101', 'P-101', '3D-VIEW'];
+export const PRINTABLE = ['A-100', 'A-101', 'R-101', 'A-201', 'A-301', 'A-401', 'S-101', 'S-201', 'M-101', 'D-101', 'E-101', 'P-101', '3D-VIEW'];
 /** Sheets drawn on paper in the app (plans at true scale, elevations and sections). */
-export const PAPER_SHEETS = ['A-100', 'A-101', 'S-101', 'S-201', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101'];
+export const PAPER_SHEETS = ['A-100', 'A-101', 'S-101', 'S-201', 'A-401', 'R-101', 'M-101', 'D-101', 'A-201', 'A-301', 'E-101', 'P-101'];
 /** Plans with one sheet per level. */
 export const PER_LEVEL = ['A-101', 'S-101', 'M-101', 'D-101'];
 
@@ -305,6 +307,7 @@ export async function sheetInfo(c: SheetContext): Promise<SheetInfo> {
     legend: legendFor(c.sheetId, c.model, c.levelIndex ?? 0),
     north: meta.north,
     northDeg: getSite(c.model).geo?.northDeg ?? 0,
+    qiblaDeg: getSite(c.model).geo ? qiblaBearing(getSite(c.model).geo!.center) : undefined,
   };
 }
 

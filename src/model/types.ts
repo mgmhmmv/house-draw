@@ -917,6 +917,7 @@ export type ActiveSheetId =
   | '3D-VIEW' // Interactive 3D Render / Clay / X-Ray
   | 'A-201' // 4 Elevations (N, S, E, W)
   | 'A-301' // Architectural & Structural Cross-Section
+  | 'A-401' // Door and window schedule, staircases, typical details
   | 'S-101' // Structural Foundation & Framing Plan
   | 'S-201' // Structural drawings: footings, framing, roof loads, schedules, details
   | 'G-101' // Standards and checks

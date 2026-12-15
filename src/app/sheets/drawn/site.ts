@@ -11,7 +11,7 @@ import { siteLayout } from '../../drawing/model3d/site';
 import { buildFrame } from '../../drawing/model3d/faces';
 import { DRAWING_AREA, SCALES, type LegendEntry } from '../../../export/sheet';
 import { dataBox, INK, INK2, INK3, L, RECT, T, TW } from './svg';
-import { geoFrame, KIND_WIDTH, type XY } from '../../../model/siteGeo';
+import { geoFrame, KIND_WIDTH, qiblaBearing, type XY } from '../../../model/siteGeo';
 import type { DrawnPage } from './electrical';
 
 const A = DRAWING_AREA;
@@ -216,8 +216,19 @@ const DEFS = `<defs>
 <pattern id="st-bin" width="1.1" height="1.1" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="1.1" stroke="#B42318" stroke-width="0.22"/><line x1="0" y1="0" x2="1.1" y2="0" stroke="#B42318" stroke-width="0.22"/></pattern>
 <pattern id="st-road" width="2.4" height="2.4" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="0.12" fill="${INK3}"/></pattern>
 </defs>`;
-const dimH = (x0: number, x1: number, y: number, txt: string, size = 1.9) => L(x0, y, x1, y, INK2, 0.13) + L(x0 - 0.7, y + 0.7, x0 + 0.7, y - 0.7, INK, 0.28) + L(x1 - 0.7, y + 0.7, x1 + 0.7, y - 0.7, INK, 0.28) + T((x0 + x1) / 2, y - 0.9, txt, size, { a: 'middle' });
-const dimV = (y0: number, y1: number, x: number, txt: string, size = 1.9) => L(x, y0, x, y1, INK2, 0.13) + L(x - 0.7, y0 + 0.7, x + 0.7, y0 - 0.7, INK, 0.28) + L(x - 0.7, y1 + 0.7, x + 0.7, y1 - 0.7, INK, 0.28) + T(x - 0.9, (y0 + y1) / 2, txt, size, { a: 'middle', rot: -90 });
+/** Feet and inches, as printed under the millimetres: [69'-3"]. */
+const ftIn = (m: number) => {
+  const inch = Math.round(Math.abs(m) / 0.0254);
+  return inch % 12 ? `[${Math.floor(inch / 12)}'-${inch % 12}"]` : `[${Math.floor(inch / 12)}']`;
+};
+/** Whole feet, for road widths and heights ("30FT"). */
+const ft = (m: number) => `${Math.round(m / 0.3048)}FT`;
+const sqft = (a: number) => `${Math.round(a / 0.09290304).toLocaleString('en-US')} sq ft`;
+/** A dimension: millimetres above the line and, given the length `m`, feet and inches below it. */
+const dimH = (x0: number, x1: number, y: number, txt: string, size = 1.9, m?: number) =>
+  L(x0, y, x1, y, INK2, 0.13) + L(x0 - 0.7, y + 0.7, x0 + 0.7, y - 0.7, INK, 0.28) + L(x1 - 0.7, y + 0.7, x1 + 0.7, y - 0.7, INK, 0.28) + T((x0 + x1) / 2, y - 0.9, txt, size, { a: 'middle' }) + (m != null && Math.abs(x1 - x0) > size * 5 ? T((x0 + x1) / 2, y + size * 0.95, ftIn(m), size * 0.8, { a: 'middle', c: INK2 }) : '');
+const dimV = (y0: number, y1: number, x: number, txt: string, size = 1.9, m?: number) =>
+  L(x, y0, x, y1, INK2, 0.13) + L(x - 0.7, y0 + 0.7, x + 0.7, y0 - 0.7, INK, 0.28) + L(x - 0.7, y1 + 0.7, x + 0.7, y1 - 0.7, INK, 0.28) + T(x - 0.9, (y0 + y1) / 2, txt, size, { a: 'middle', rot: -90 }) + (m != null && Math.abs(y1 - y0) > size * 5 ? T(x + size * 0.95, (y0 + y1) / 2, ftIn(m), size * 0.8, { a: 'middle', rot: -90, c: INK2 }) : '');
 const halo = (x: number, y: number, s: string, size: number, o: { w?: number; c?: string; a?: 'start' | 'middle' | 'end'; rot?: number } = {}) =>
   `<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" font-size="${size}" font-weight="${o.w ?? 400}" fill="${o.c ?? INK}" text-anchor="${o.a ?? 'middle'}" stroke="#fff" stroke-width="0.8" style="paint-order:stroke"${o.rot ? ` transform="rotate(${o.rot} ${x.toFixed(2)} ${y.toFixed(2)})"` : ''}>${s.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`;
 
@@ -282,6 +293,7 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
   p.push(rect(M, f.footprint, { fill: INK2, stroke: INK, sw: 0.25 }));
   // Road names, once each, along the longest straight piece inside the view.
   const named = new Map<string, { a: XY; b: XY; len: number; w: number }>();
+  const nameW = new Map<string, number>(f.roads.filter((r) => r.name).map((r) => [r.name!, r.width]));
   for (const r of roads) {
     if (!r.name) continue;
     for (let i = 0; i + 1 < r.pl.length; i++) {
@@ -300,7 +312,7 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
     const x = M.X((q.a.x + q.b.x) / 2);
     const y = M.Y((q.a.y + q.b.y) / 2);
     const size = Math.min(2.4, Math.max(1.5, q.w * M.m * 0.55));
-    p.push(halo(x, y + size * 0.35, name.toUpperCase(), size, { w: 700, c: INK2, rot: ang }));
+    p.push(halo(x, y + size * 0.35, `${name.toUpperCase()} - ${ft(nameW.get(name) ?? q.w)}`, size, { w: 700, c: INK2, rot: ang }));
   }
   const sx = M.X(c.x);
   const sy = Math.max(...outline.map((q) => M.Y(q.y)));
@@ -322,9 +334,10 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
             ['Coordinates', `${fmtLat(g.center.lat, 'N', 'S')}, ${fmtLat(g.center.lng, 'E', 'W')}`],
             ['Plot number', f.plotNumber ?? 'To be confirmed'],
             ['Plot size', `${P.w.toFixed(2)} × ${P.d.toFixed(2)} m`],
-            ['Plot area', `${f.plotArea.toFixed(1)} m² (${Math.round(f.plotArea / 0.09290304).toLocaleString('en-US')} sq ft)`],
+            ['Plot area', `${f.plotArea.toFixed(1)} m² (${sqft(f.plotArea)})`],
             ['True north', `${Math.abs(fr.northDeg).toFixed(1)}° ${fr.northDeg >= 0 ? 'clockwise' : 'anticlockwise'} of sheet north`],
-            ...f.roads.map((r) => [`Road, ${SIDE_NAME[r.side]}`, `${r.name ? `${r.name}, ` : ''}${r.width.toFixed(1)} m${r.assumed ? ' (from map)' : ''}`] as [string, string]),
+            ['Qibla bearing', `${qiblaBearing(g.center).toFixed(1)}° from true north`],
+            ...f.roads.map((r) => [`Road, ${SIDE_NAME[r.side]}`, `${r.name ? `${r.name}, ` : ''}${r.width.toFixed(1)} m (${ft(r.width)})${r.assumed ? ', from map' : ''}`] as [string, string]),
           ],
         },
       ],
@@ -406,7 +419,7 @@ function locationPage(f: SiteFacts): DrawnPage {
   p.push(rect(M, f.footprint, { fill: INK2, stroke: INK, sw: 0.25 }));
   p.push(halo(M.X(P.x + P.w / 2), M.Y(f.footprint.y1) + 4.5, 'SITE', 3, { w: 800, c: '#B42318' }));
   p.push(halo(M.X(P.x + P.w / 2), M.Y(f.footprint.y1) + 7.6, f.plotNumber ? `PLOT ${f.plotNumber}` : 'PLOT No. TO BE CONFIRMED', 1.8, { w: 600, c: '#B42318' }));
-  p.push(dimH(M.X(P.x), M.X(P.x + P.w), M.Y(P.y) - 3, mm(P.w)) + dimV(M.Y(P.y), M.Y(P.y + P.d), M.X(P.x) - 3, mm(P.d)));
+  p.push(dimH(M.X(P.x), M.X(P.x + P.w), M.Y(P.y) - 3, mm(P.w), 1.9, P.w) + dimV(M.Y(P.y), M.Y(P.y + P.d), M.X(P.x) - 3, mm(P.d), 1.9, P.d));
   p.push(T(A.x, A.y + A.h - 1, `Schematic location of the plot in its block, ${f.location || 'island to be stated'}. Not to the registry: verify against the land registry plan.`, 1.75, { c: INK2 }));
   p.push(
     notesColumn(
@@ -449,14 +462,14 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
     const b: Box =
       r.side === 'N' ? { x0: e.x0, x1: e.x1, y0: P.y - r.width, y1: P.y } : r.side === 'S' ? { x0: e.x0, x1: e.x1, y0: P.y + P.d, y1: P.y + P.d + r.width } : r.side === 'W' ? { x0: P.x - r.width, x1: P.x, y0: e.y0, y1: e.y1 } : { x0: P.x + P.w, x1: P.x + P.w + r.width, y0: e.y0, y1: e.y1 };
     p.push(rect(M, b, { fill: '#ECEAE4', stroke: 'none' }) + rect(M, b, { fill: 'url(#st-road)', stroke: 'none' }));
-    const label = `${(r.name ?? 'ROAD').toUpperCase()}${r.assumed ? (r.basis === 'map' ? ' (WIDTH FROM MAP)' : ' (WIDTH ASSUMED)') : ''}`;
+    const label = `${(r.name ?? 'ROAD').toUpperCase()} - ${ft(r.width)}${r.assumed ? (r.basis === 'map' ? ' (WIDTH FROM MAP)' : ' (WIDTH ASSUMED)') : ''}`;
     // Width dimension across the road, near the plot's far corner.
     if (r.side === 'N' || r.side === 'S') {
       const x = M.X(P.x + P.w) + 8;
-      p.push(dimV(M.Y(b.y0), M.Y(b.y1), x, mm(r.width), 2.1) + halo(M.X(P.x + P.w / 2), M.Y((b.y0 + b.y1) / 2) + 0.8, label, 2.4, { w: 700, c: INK2 }));
+      p.push(dimV(M.Y(b.y0), M.Y(b.y1), x, mm(r.width), 2.1, r.width) + halo(M.X(P.x + P.w / 2), M.Y((b.y0 + b.y1) / 2) + 0.8, label, 2.4, { w: 700, c: INK2 }));
     } else {
       const y = M.Y(P.y + P.d) + 8;
-      p.push(dimH(M.X(b.x0), M.X(b.x1), y, mm(r.width), 2.1) + halo(M.X((b.x0 + b.x1) / 2) + 0.8, M.Y(P.y + P.d / 2), label, 2.4, { w: 700, c: INK2, rot: -90 }));
+      p.push(dimH(M.X(b.x0), M.X(b.x1), y, mm(r.width), 2.1, r.width) + halo(M.X((b.x0 + b.x1) / 2) + 0.8, M.Y(P.y + P.d / 2), label, 2.4, { w: 700, c: INK2, rot: -90 }));
     }
   }
   // Neighbouring buildings.
@@ -464,7 +477,7 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
     const b: Box =
       n.side === 'N' ? { x0: P.x, x1: P.x + P.w, y0: P.y - NB, y1: P.y - 0.4 } : n.side === 'S' ? { x0: P.x, x1: P.x + P.w, y0: P.y + P.d + 0.4, y1: P.y + P.d + NB } : n.side === 'W' ? { x0: P.x - NB, x1: P.x - 0.4, y0: P.y, y1: P.y + P.d } : { x0: P.x + P.w + 0.4, x1: P.x + P.w + NB, y0: P.y, y1: P.y + P.d };
     p.push(rect(M, b, { fill: n.storeys ? 'url(#st-hatch)' : 'none', stroke: INK3, sw: 0.25, dash: '2 0.8' }));
-    const t = n.storeys ? `NEIGHBOUR · ${n.storeys} STOREY · H ≈ ${n.height.toFixed(1)} m${n.assumed ? ' (ASSUMED)' : ''}` : 'NEIGHBOURING PLOT · NO BUILDING MAPPED';
+    const t = n.storeys ? `EXISTING HOUSE · ${String(n.storeys).padStart(2, '0')} STOREY · HEIGHT ${ft(n.height)}${n.assumed ? ' (ASSUMED)' : ''}` : 'NEIGHBOURING PLOT · OPEN LAND';
     const cx = M.X((b.x0 + b.x1) / 2);
     const cy = M.Y((b.y0 + b.y1) / 2);
     p.push(n.side === 'N' || n.side === 'S' ? halo(cx, cy + 0.7, t, 2, { w: 600, c: INK2 }) : halo(cx + 0.7, cy, t, 2, { w: 600, c: INK2, rot: -90 }));
@@ -491,17 +504,17 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
   // Setbacks: plot line to the outside face of the walls.
   const sb = { N: f.setbacks.N.m, S: f.setbacks.S.m, W: f.setbacks.W.m, E: f.setbacks.E.m };
   const S0 = f.setbacks;
-  if (sb.N > 0.05) p.push(dimV(M.Y(S0.N.to.y), M.Y(S0.N.from.y), M.X(S0.N.from.x), mm(sb.N), 1.8));
-  if (sb.S > 0.05) p.push(dimV(M.Y(S0.S.from.y), M.Y(S0.S.to.y), M.X(S0.S.from.x), mm(sb.S), 1.8));
-  if (sb.W > 0.05) p.push(dimH(M.X(S0.W.to.x), M.X(S0.W.from.x), M.Y(S0.W.from.y), mm(sb.W), 1.8));
-  if (sb.E > 0.05) p.push(dimH(M.X(S0.E.from.x), M.X(S0.E.to.x), M.Y(S0.E.from.y), mm(sb.E), 1.8));
+  if (sb.N > 0.05) p.push(dimV(M.Y(S0.N.to.y), M.Y(S0.N.from.y), M.X(S0.N.from.x), mm(sb.N), 1.8, sb.N));
+  if (sb.S > 0.05) p.push(dimV(M.Y(S0.S.from.y), M.Y(S0.S.to.y), M.X(S0.S.from.x), mm(sb.S), 1.8, sb.S));
+  if (sb.W > 0.05) p.push(dimH(M.X(S0.W.to.x), M.X(S0.W.from.x), M.Y(S0.W.from.y), mm(sb.W), 1.8, sb.W));
+  if (sb.E > 0.05) p.push(dimH(M.X(S0.E.from.x), M.X(S0.E.to.x), M.Y(S0.E.from.y), mm(sb.E), 1.8, sb.E));
   // Plot: every side of the plot line when it is not a plain rectangle, else the overall size.
   const rectangular = f.outline.length === 4 && f.outline.every((q) => (Math.abs(q.x - P.x) < 1e-6 || Math.abs(q.x - P.x - P.w) < 1e-6) && (Math.abs(q.y - P.y) < 1e-6 || Math.abs(q.y - P.y - P.d) < 1e-6));
   if (rectangular) {
     const topNb = roadOf('N') ? roadOf('N')!.width : NB;
     const leftNb = roadOf('W') ? roadOf('W')!.width : NB;
-    p.push(dimH(M.X(P.x), M.X(P.x + P.w), M.Y(P.y - topNb) - 3, `${mm(P.w)} (PLOT)`, 2.1));
-    p.push(dimV(M.Y(P.y), M.Y(P.y + P.d), M.X(P.x - leftNb) - 3, `${mm(P.d)} (PLOT)`, 2.1));
+    p.push(dimH(M.X(P.x), M.X(P.x + P.w), M.Y(P.y - topNb) - 3, `${mm(P.w)} (PLOT)`, 2.1, P.w));
+    p.push(dimV(M.Y(P.y), M.Y(P.y + P.d), M.X(P.x - leftNb) - 3, `${mm(P.d)} (PLOT)`, 2.1, P.d));
   } else {
     const cx = f.outline.reduce((t, q) => t + q.x, 0) / f.outline.length;
     const cy = f.outline.reduce((t, q) => t + q.y, 0) / f.outline.length;
@@ -517,7 +530,12 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
       if (deg > 90) deg -= 180;
       if (deg < -90) deg += 180;
       // Inside the line, clear of the wall.
-      p.push(halo(M.X(mx) - n.x * 2.6, M.Y(my) - n.y * 2.6 + 0.6, mm(len), 1.9, { w: 700, rot: deg }));
+      const tx = M.X(mx) - n.x * 2.6;
+      const ty = M.Y(my) - n.y * 2.6 + 0.6;
+      p.push(halo(tx, ty, mm(len), 1.9, { w: 700, rot: deg }));
+      // Feet and inches a line further in, along the same side.
+      const r2 = (deg * Math.PI) / 180;
+      p.push(halo(tx - Math.sin(r2) * 2.1, ty + Math.cos(r2) * 2.1, ftIn(len), 1.55, { c: INK2, rot: deg }));
     });
     p.push(halo(M.X(P.x + P.w / 2), M.Y(P.y) - (roadOf('N') ? roadOf('N')!.width * M.m : NB * M.m) - 3, `PLOT ${mm(P.w)} × ${mm(P.d)} OVERALL · ${f.outline.length} SIDES`, 1.8, { w: 600, c: INK2 }));
   }
@@ -533,10 +551,22 @@ function sitePage(model: BuildingProject, f: SiteFacts): DrawnPage {
   p.push(halo(lx, ly + 0.1, `${mm(f.garbage.w)} × ${mm(f.garbage.d)} = ${f.garbage.area.toFixed(2)} m² (min. ${f.garbage.required.toFixed(2)} m², 1.5%)`, 1.6, { c: '#B42318', a: toRight ? 'start' : 'end' }));
 
   const pct = (a: number) => `${((a / f.plotArea) * 100).toFixed(1)}%`;
-  const sqft = (a: number) => `${Math.round(a / 0.09290304).toLocaleString('en-US')} sq ft`;
   p.push(
     notesColumn(
       [
+        {
+          title: 'Project details',
+          rows: [
+            ['House name', model.meta.title || '—'],
+            ['Building type', 'Residential'],
+            ['Location', f.location || 'To be stated'],
+            ['Plot area', `${f.plotArea.toFixed(1)} m² · ${sqft(f.plotArea)}`],
+            ['Footprint area', `${f.footprint.area.toFixed(1)} m² · ${sqft(f.footprint.area)}`],
+            ['Building height', `${f.ridge.toFixed(2)} m · ${ft(f.ridge)}`],
+            ['Storeys', `${String(model.levels.length).padStart(2, '0')}`],
+            ...(f.coords ? [['Qibla bearing', `${qiblaBearing(f.coords).toFixed(1)}° from true north`] as [string, string]] : []),
+          ],
+        },
         {
           title: 'Areas',
           rows: [

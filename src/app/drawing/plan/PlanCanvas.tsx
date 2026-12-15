@@ -30,7 +30,7 @@ import { structuralDesign } from '../../../engine/structure';
 import { siteLayout } from '../model3d/site';
 import { buildFrame } from '../model3d/faces';
 import { defaultSections } from '../model3d/project';
-import { buildPlanGeometry, dimensionChains, fmtMM, nearestWall, openingSymbol, placeRoomTag, roomTag, wallFrame, along, type Vec } from './kernel';
+import { buildPlanGeometry, dimensionChains, fmtFtIn, fmtMM, nearestWall, openingSymbol, placeRoomTag, roomTag, wallFrame, along, type Vec } from './kernel';
 
 type Mode = 'plan' | 'structure' | 'mep' | 'roof' | 'sewage';
 /** The water & electrical plan shows both, or one. */
@@ -1185,7 +1185,6 @@ function DimChainView({ c, k }: { c: ReturnType<typeof dimensionChains>[number];
   const P = (s: number, at: number): Vec => (horizontal ? { x: s, y: at } : { x: at, y: s });
   const tick = 0.09;
   const size = Math.max(TEXT.dim, 9.5 / k);
-  const textOff = c.side === 'top' || c.side === 'left' ? -size * 0.55 : size * 1.45;
   const line = (a: Vec, b: Vec, key: string) => <line key={key} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
   const ticks = (at: number, prefix: string) =>
     c.stops.map((s, i) => {
@@ -1208,23 +1207,26 @@ function DimChainView({ c, k }: { c: ReturnType<typeof dimensionChains>[number];
         </text>
       );
     }
-    return horizontal ? (
-      <text key={key} x={m.x} y={m.y + textOff - (c.side === 'top' ? 0 : size * 0.6)} textAnchor="middle" fontSize={size} fill={INK_2} stroke="none">
-        {fmtMM(len)}
-      </text>
-    ) : (
-      <text
-        key={key}
-        x={m.x}
-        y={m.y}
-        transform={`rotate(-90 ${m.x} ${m.y}) translate(0 ${c.side === 'left' ? textOff : textOff - size * 0.6})`}
-        textAnchor="middle"
-        fontSize={size}
-        fill={INK_2}
-        stroke="none"
-      >
-        {fmtMM(len)}
-      </text>
+    // Millimetres on one side of the line, feet and inches on the other (AutoCAD alternate units).
+    const near = c.side === 'top' || c.side === 'left';
+    const mmOff = near ? -size * 0.55 : size * 0.85;
+    const ftOff = near ? size * 1.0 : -size * 0.4;
+    const ftFits = len >= fmtFtIn(len).length * size * 0.5 + 4 / k;
+    const txt = (off: number, s: string, sz: number, fill: string, kk: string) =>
+      horizontal ? (
+        <text key={kk} x={m.x} y={m.y + off} textAnchor="middle" fontSize={sz} fill={fill} stroke="none">
+          {s}
+        </text>
+      ) : (
+        <text key={kk} x={m.x} y={m.y} transform={`rotate(-90 ${m.x} ${m.y}) translate(0 ${off})`} textAnchor="middle" fontSize={sz} fill={fill} stroke="none">
+          {s}
+        </text>
+      );
+    return (
+      <g key={key}>
+        {txt(mmOff, fmtMM(len), size, INK_2, 'm')}
+        {ftFits && txt(ftOff, fmtFtIn(len), size * 0.82, INK_3, 'f')}
+      </g>
     );
   };
   const first = c.stops[0];
@@ -1517,12 +1519,19 @@ function SectionMark({ s, k }: { s: BuildingProject['sections'][number]; k: numb
       <line x1={s.start.x} y1={s.start.y} x2={s.end.x} y2={s.end.y} stroke={INK_2} strokeWidth={WEIGHT.light} strokeDasharray="14 4 3 4" vectorEffect={NS} />
       {[s.start, s.end].map((q, i) => (
         <g key={i}>
-          <circle cx={q.x} cy={q.y} r={r} fill={INK} />
-          <path d={`M${q.x + n.x * r * 0.2} ${q.y + n.y * r * 0.2} L${q.x + n.x * r * 1.9} ${q.y + n.y * r * 1.9}`} stroke={INK} strokeWidth={WEIGHT.cut} vectorEffect={NS} />
+          {/* Split bubble: the section letter over the sheet it is drawn on, arrow to the view. */}
+          <path d={`M${q.x + n.x * r * 0.6} ${q.y + n.y * r * 0.6} L${q.x + n.x * r * 1.9} ${q.y + n.y * r * 1.9}`} stroke={INK} strokeWidth={WEIGHT.cut} vectorEffect={NS} />
+          <circle cx={q.x} cy={q.y} r={r} fill="#fff" stroke={INK} strokeWidth={WEIGHT.medium} vectorEffect={NS} />
+          <line x1={q.x - r} y1={q.y} x2={q.x + r} y2={q.y} stroke={INK} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
           {TEXT.bubble * k >= 6 && (
-            <text x={q.x} y={q.y + 0.09} textAnchor="middle" fontSize={0.24} fontWeight={700} fill="#fff">
-              {letter}
-            </text>
+            <>
+              <text x={q.x} y={q.y - 0.06} textAnchor="middle" fontSize={0.19} fontWeight={700} fill={INK}>
+                {letter}
+              </text>
+              <text x={q.x} y={q.y + 0.2} textAnchor="middle" fontSize={0.11} fill={INK_2}>
+                A-301
+              </text>
+            </>
           )}
         </g>
       ))}
@@ -1558,7 +1567,8 @@ function Stair({ s, rise, down }: { s: FloorLevel['stairs'][number]; rise: numbe
   // Label on the first treads, beside the walking line's start.
   const lab = { x: st.x + ((n0.x - st.x) / L0) * 0.62, y: st.y + ((n0.y - st.y) / L0) * 0.62 };
   const text = down ? 'DN' : 'UP';
-  const note = `${g.n}R @ ${Math.round((rise / g.n) * 1000)}`;
+  // As Maldivian sets letter it: risers × rise, goings × going, in metres.
+  const note = `${g.n}R x ${(rise / g.n).toFixed(3)} · ${g.n - (g.u ? 2 : 1)}G x ${g.going.toFixed(3)}`;
   return (
     <g pointerEvents="none" stroke={INK_2} fill="none">
       <rect x={g.x0} y={g.y0} width={g.x1 - g.x0} height={g.y1 - g.y0} fill="#fff" strokeWidth={WEIGHT.medium} vectorEffect={NS} />
