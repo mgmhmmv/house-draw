@@ -28,6 +28,8 @@ export interface AiDesign {
   /** Every bedroom has its own bathroom, entered only from it. */
   attached_baths?: 'all' | 'some' | 'none';
   reasoning: string;
+  /** How the design answers the brief and the planning rules, in the architect's words. */
+  planning?: { brief?: { requirement: string; response: string }[]; rules?: { rule: string; design: string; met: boolean }[] };
   name: string;
   summary: string;
   plot: { width: number; depth: number };

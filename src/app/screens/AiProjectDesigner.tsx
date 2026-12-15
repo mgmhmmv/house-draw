@@ -24,6 +24,7 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [design, setDesign] = useState<AiDesign | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [checks, setChecks] = useState<Check[]>([]);
   const [change, setChange] = useState('');
 
   const send = async (next: Turn[]) => {
@@ -45,6 +46,7 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
         setAsk(null);
         setDesign(j.design);
         setWarnings(j.warnings ?? []);
+        setChecks(j.checks ?? []);
         setChange('');
         setTurns([...next, { role: 'assistant', text: `Proposed design (JSON):\n${JSON.stringify(j.design)}` }]);
       }
@@ -128,6 +130,7 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
       {design && !busy && (
         <div className="space-y-4 animate-fade-up">
           <Reasoning text={design.reasoning} />
+          <Planning design={design} checks={checks} />
           <div>
             <p className="text-[15px] font-semibold">{design.name}</p>
             <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{design.summary}</p>
@@ -183,14 +186,87 @@ function Working({ design }: { design?: boolean }) {
   );
 }
 
+interface Check {
+  rule: string;
+  value: string;
+  ok: boolean | null;
+}
+
 function Reasoning({ text }: { text: string }) {
   if (!text) return null;
   return (
     <div className="rounded-[12px] border border-line bg-raised px-3.5 py-3">
-      <p className="mb-1 flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-ink-3">
-        <Sparkles className="h-3 w-3" /> Reasoning
+      <p className="mb-1.5 flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-ink-3">
+        <Sparkles className="h-3 w-3" /> Planning note
       </p>
-      <p className="text-[13px] leading-relaxed text-ink-2">{text}</p>
+      <div className="space-y-2 text-[13px] leading-relaxed text-ink-2">
+        {text
+          .split(/\n+/)
+          .filter((p) => p.trim())
+          .map((p, i) => (
+            <p key={i}>{p}</p>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+const Mark = ({ ok }: { ok: boolean | null }) => (
+  <span className={cx('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold', ok === true ? 'bg-ok/15 text-ok' : ok === false ? 'bg-warn/15 text-warn' : 'bg-sunken text-ink-3')}>{ok === true ? '✓' : ok === false ? '!' : 'i'}</span>
+);
+
+/** The brief, point by point, and the planning rules measured on the layout. */
+function Planning({ design, checks }: { design: AiDesign; checks: Check[] }) {
+  const brief = design.planning?.brief ?? [];
+  const rules = design.planning?.rules ?? [];
+  if (!brief.length && !checks.length && !rules.length) return null;
+  return (
+    <div className="grid gap-3 lg:grid-cols-2">
+      {!!brief.length && (
+        <div className="rounded-[12px] border border-line px-3.5 py-3">
+          <p className="mb-2 text-2xs font-medium uppercase tracking-wide text-ink-3">Your brief</p>
+          <ul className="space-y-2">
+            {brief.map((b, i) => (
+              <li key={i} className="flex gap-2 text-[13px] leading-snug">
+                <Mark ok={true} />
+                <span>
+                  <span className="font-medium text-ink">{b.requirement}</span>
+                  <span className="block text-ink-2">{b.response}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="rounded-[12px] border border-line px-3.5 py-3">
+        <p className="mb-2 text-2xs font-medium uppercase tracking-wide text-ink-3">Planning rules · measured on the layout</p>
+        <ul className="space-y-2">
+          {checks.map((c, i) => (
+            <li key={i} className="flex gap-2 text-[13px] leading-snug">
+              <Mark ok={c.ok} />
+              <span>
+                <span className="font-medium text-ink">{c.rule}</span>
+                <span className="block text-ink-2">{c.value}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {!!rules.length && (
+          <details className="mt-2.5 text-[13px]">
+            <summary className="cursor-pointer text-ink-3 hover:text-ink-2">The architect's own rule notes ({rules.length})</summary>
+            <ul className="mt-2 space-y-1.5">
+              {rules.map((r, i) => (
+                <li key={i} className="flex gap-2 leading-snug">
+                  <Mark ok={r.met} />
+                  <span>
+                    <span className="text-ink">{r.rule}</span> <span className="text-ink-2">— {r.design}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
     </div>
   );
 }

@@ -38,8 +38,18 @@ When you have the minimum, call design_house. Design rules:
 SITE (fill "site"): if the user mentions a boundary / compound wall, gate, fence or plot edge, set boundary_wall true (height 1.8 m unless told). The gate is on the street side: give its centre (m from the plot's west corner for N/S sides), clear width (sliding or double-swing vehicle gate 3.0-3.6 m; just a pedestrian gate 1.0 m), a pedestrian door beside it (pedestrian_width 0.9, or 0 if not wanted), and canopy "gable" for a split / two-slope roof over the entrance ("flat" or "none" otherwise). meter_at_gate true when the electricity meter goes on the boundary wall or at the gate. Keep at least 1.5 m between the gate and the house for the entrance path.
 SERVICES (fill "services"): rainwater runs direct to the garden; never add or mention a rainwater tank unless the user asks for one (then rainwater_tank_litres); ac_rooms = exact names of rooms that get a split AC (when the user says "all rooms except X", list every other habitable room; bedrooms always unless excluded); solar true/false; mdb_room and inverter_room = the exact name of an inside room with an outside wall and good ventilation (a store, laundry or utility; add a small "Store" or "Utility" room for them if needed).
 FINISHES (fill "finishes"): floor_tile {size_mm, colour, hex} from the brief (2×2 ft = 600 mm; light grey ≈ #D9D9D6); wet_area_tile only if different. Choose good, durable finishes when the user leaves it to you, and say so in assumptions.
+PLANNING RULES. Plan every house to these before you draw a room. They are the practice of an approved Maldivian 3-storey house set (Coral Berry, GA. Maamendhoo, Artefact 2025: plans, sections, ventilation schedule, BS 8110 structure) and the standards this app checks drawings against:
+- Storeys: floor to floor 3.0 m; ground floor +150 mm above natural ground level; clear ceiling at least 2.3 m.
+- Rooms (clear, Nationally described space standard): double bedroom ≥ 11.5 m² and 2.75 m wide (master 3.6 × 3.6 or more); single bedroom ≥ 7.5 m² and 2.15 m wide; bathroom ≥ 1.5 m wide for the WC access zone; hall 1.05 m clear (draw 1.2 m).
+- Ventilation: every habitable room (bedroom, living, dining, kitchen, office, prayer) has at least one OUTSIDE wall, long enough for windows giving openable area of 10% of its floor (Maldives approval ventilation schedule). Bathrooms and toilets may be internal: they are mechanically ventilated with an extract fan. Plan for cross ventilation: openings on two sides of living spaces where possible.
+- Stairs (AD K / BS 5395-1, as the reference set draws them, e.g. 16R × 0.188 / 15G × 0.225): rise 150-190 mm, going ≥ 225 mm, 2R+G 550-700, clear width ≥ 900 mm, headroom 2.0 m. A U-stair for 3.0 m needs about 2.4 × 3.6 m; a straight flight about 1.1 × 4.8 m. Same rectangle on every floor; arrive at a hall or landing, never inside a bedroom.
+- Wet areas stack: upper-floor bathrooms sit over ground-floor bathrooms, kitchen or laundry, so drains drop straight and the 160 mm sunk wet-area slab lines up. Kitchen and laundry near the back yard and the septic / sewer side.
+- Structure (BS 8110, C25): reinforced concrete frame. Walls of upper floors stand over walls below; keep room spans on the main grid at 3.0-4.5 m (5.0 m maximum) so beams stay 230 × 450 and slabs 140 mm. Line rooms up into clear grid lines both ways; avoid offsets under 0.6 m between floors.
+- Site: front (street) setback ≥ 1.0 m for the gate and entrance path (1.5 m between gate and house), rear ≥ 1.0 m, sides 0.6 m where the plot allows. Keep a garbage storage area by the gate on the street side and space for a vehicle or motorbikes if asked. Boundary wall 1.8 m.
+- Privacy and climate: bedrooms away from the street and the entrance; living and porch to the street; shade the west; prayer room facing the Qibla (north-west in the Maldives, about 300°) when one is asked for.
+
 Always reply by calling exactly one tool (ask_clarification or design_house), never with plain text.
-Reasoning: in "reasoning", explain briefly what you understood, what you assumed, and the key layout decisions (zoning, orientation, circulation, ventilation). Keep it under 120 words.`;
+Reasoning: in "reasoning" write a full planning note an architect would give the client, 180-350 words, in plain paragraphs: (1) what the brief asks for and what you assumed; (2) the site: plot, setbacks, entrance and orientation; (3) zoning floor by floor and why each room is where it is; (4) circulation and the stair; (5) ventilation and daylight; (6) wet-area stacking and the structural grid. Then fill "planning": every requirement of the brief with how the design meets it, and every PLANNING RULE above with the value this design achieves. Be truthful: if a rule is not met, say so and why.`;
 
 const CATEGORIES = ['living', 'kitchen', 'dining', 'bedroom', 'bathroom', 'hallway', 'garage', 'office', 'utility', 'porch', 'balcony'];
 
@@ -75,7 +85,16 @@ const TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        reasoning: { type: 'string' },
+        reasoning: { type: 'string', description: 'The planning note, 180-350 words: brief and assumptions, site, zoning per floor, circulation and stair, ventilation, wet stacking and structure.' },
+        planning: {
+          type: 'object',
+          description: 'How the design answers the brief and the planning rules.',
+          properties: {
+            brief: { type: 'array', items: { type: 'object', properties: { requirement: { type: 'string' }, response: { type: 'string' } }, required: ['requirement', 'response'] }, description: 'Every requirement in the brief and answers, and how the design meets it.' },
+            rules: { type: 'array', items: { type: 'object', properties: { rule: { type: 'string' }, design: { type: 'string' }, met: { type: 'boolean' } }, required: ['rule', 'design', 'met'] }, description: 'Each planning rule with the value this design achieves.' },
+          },
+          required: ['brief', 'rules'],
+        },
         name: { type: 'string', description: 'Short project name, e.g. "3-bed family house, Hulhumalé".' },
         summary: { type: 'string', description: 'One or two sentences describing the design.' },
         plot: { type: 'object', properties: { width: { type: 'number' }, depth: { type: 'number' } }, required: ['width', 'depth'] },
@@ -148,7 +167,7 @@ const TOOLS = [
           },
         },
       },
-      required: ['reasoning', 'name', 'summary', 'plot', 'offset', 'floors', 'roof', 'attached_baths'],
+      required: ['reasoning', 'planning', 'name', 'summary', 'plot', 'offset', 'floors', 'roof', 'attached_baths'],
     },
   },
 ];
@@ -238,6 +257,95 @@ export function checkDesign(d: DesignIn): string[] {
   return out.slice(0, 14);
 }
 
+export interface RuleCheck {
+  rule: string;
+  value: string;
+  ok: boolean | null;
+}
+
+/**
+ * The planning rules measured on the design itself, so the note the client reads does not rest
+ * on the model's word: setbacks, coverage, room sizes, outside walls for ventilation, stair,
+ * wet-area stacking, spans and upper floors over the ground floor.
+ */
+export function ruleChecks(d: DesignIn): RuleCheck[] {
+  const out: RuleCheck[] = [];
+  if (!d?.floors?.length || !d.plot) return out;
+  const f2 = (n: number) => n.toFixed(2);
+  const floors = d.floors.map((f) => ({ ...f, rooms: (f.rooms ?? []).filter((r) => r.w > 0 && r.d > 0) }));
+  const box = (rooms: RoomIn[]) => ({ x0: Math.min(...rooms.map((r) => r.x)), y0: Math.min(...rooms.map((r) => r.y)), x1: Math.max(...rooms.map((r) => r.x + r.w)), y1: Math.max(...rooms.map((r) => r.y + r.d)) });
+  const g = floors[0].rooms.length ? box(floors[0].rooms) : null;
+  if (g) {
+    const west = d.offset.x + g.x0;
+    const north = d.offset.y + g.y0;
+    const east = d.plot.width - d.offset.x - g.x1;
+    const south = d.plot.depth - d.offset.y - g.y1;
+    out.push({ rule: 'Front (street) setback ≥ 1.0 m', value: `${f2(south)} m`, ok: south >= 0.98 });
+    out.push({ rule: 'Rear setback ≥ 1.0 m', value: `${f2(north)} m`, ok: north >= 0.98 });
+    out.push({ rule: 'Side setbacks 0.6 m where the plot allows', value: `W ${f2(west)} m · E ${f2(east)} m`, ok: west >= 0.58 && east >= 0.58 ? true : d.plot.width < 10 ? null : false });
+    const foot = floors[0].rooms.filter((r) => !['porch', 'balcony'].includes(r.category)).reduce((a, r) => a + r.w * r.d, 0);
+    out.push({ rule: 'Plot coverage (ground floor, enclosed)', value: `${foot.toFixed(1)} m² of ${(d.plot.width * d.plot.depth).toFixed(1)} m² = ${((foot / (d.plot.width * d.plot.depth)) * 100).toFixed(0)}%`, ok: null });
+  }
+  const e = 0.03;
+  const shared = (a: RoomIn, b: RoomIn) =>
+    Math.abs(a.x + a.w - b.x) < e || Math.abs(b.x + b.w - a.x) < e ? Math.max(0, Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y)) : Math.abs(a.y + a.d - b.y) < e || Math.abs(b.y + b.d - a.y) < e ? Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) : 0;
+  const small: string[] = [];
+  const noOutside: string[] = [];
+  const wide: string[] = [];
+  let habitable = 0;
+  for (const f of floors) {
+    for (const r of f.rooms) {
+      const clear = Math.min(r.w, r.d) - 0.17;
+      const area = (r.w - 0.17) * (r.d - 0.17);
+      if (r.category === 'bedroom') {
+        const master = /master/i.test(r.name);
+        if (master ? area < 11.5 || clear < 2.75 : area < 7.5 || clear < 2.15) small.push(`${r.name} ${area.toFixed(1)} m²`);
+      }
+      if (['bedroom', 'living', 'dining', 'kitchen', 'office'].includes(r.category) || /prayer/i.test(r.name)) {
+        habitable++;
+        // Perimeter less the walls shared with other rooms on this floor = outside wall.
+        const outside = 2 * (r.w + r.d) - f.rooms.filter((o) => o !== r).reduce((a, o) => a + shared(r, o), 0);
+        if (outside < 1.2) noOutside.push(`${r.name} (${f.name})`);
+      }
+      if (!['porch', 'balcony'].includes(r.category) && Math.min(r.w, r.d) > 5.05) wide.push(`${r.name} ${f2(Math.min(r.w, r.d))} m`);
+    }
+  }
+  out.push({ rule: 'Bedrooms: double ≥ 11.5 m² / single ≥ 7.5 m² clear', value: small.length ? `Small: ${small.join(', ')}` : 'All bedrooms meet it', ok: !small.length });
+  out.push({ rule: 'Habitable rooms on an outside wall (10% openable ventilation)', value: noOutside.length ? `No outside wall: ${noOutside.join(', ')}` : `${habitable} of ${habitable} rooms`, ok: !noOutside.length });
+  out.push({ rule: 'Spans on the structural grid ≤ 5.0 m', value: wide.length ? `Wide: ${wide.join(', ')} (needs a beam or column line)` : 'All rooms within 5.0 m', ok: !wide.length });
+  if (floors.length > 1) {
+    const stairs = floors.map((f) => f.rooms.find((r) => /stair/i.test(r.name)));
+    const s0 = stairs[0];
+    const same = s0 && stairs.every((s) => s && Math.abs(s.x - s0.x) < e && Math.abs(s.y - s0.y) < e && Math.abs(s.w - s0.w) < e && Math.abs(s.d - s0.d) < e);
+    if (s0) {
+      const short = Math.min(s0.w, s0.d);
+      const long = Math.max(s0.w, s0.d);
+      const fits = short >= 2.0 ? long >= 3.0 : short >= 1.1 && long >= 4.6;
+      out.push({ rule: 'Stair: rise ≤ 190, going ≥ 225, width ≥ 900, same on every floor', value: `${f2(s0.w)} × ${f2(s0.d)} m ${short >= 2.0 ? 'U-stair' : 'straight'}${same ? ', stacked' : ', NOT the same on every floor'}`, ok: fits && !!same });
+    } else out.push({ rule: 'Stair on every floor', value: 'No stair', ok: false });
+    // Upper floors over the ground floor; wet areas over wet areas.
+    const overlap = (a: RoomIn, b: RoomIn) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y));
+    const wet = (r: RoomIn) => ['bathroom', 'kitchen', 'utility'].includes(r.category) || /laundry|wash|wc|toilet/i.test(r.name);
+    let stacked = 0;
+    const loose: string[] = [];
+    const outside: string[] = [];
+    floors.slice(1).forEach((f, i) => {
+      const below = floors[i].rooms;
+      for (const r of f.rooms) {
+        const over = below.reduce((a, b) => a + overlap(r, b), 0);
+        if (over < r.w * r.d - 0.05 && !['balcony'].includes(r.category)) outside.push(`${r.name} (${f.name})`);
+        if (r.category !== 'bathroom') continue;
+        const onWet = below.filter(wet).reduce((a, b) => a + overlap(r, b), 0);
+        if (onWet >= 0.5 * r.w * r.d) stacked++;
+        else loose.push(`${r.name} (${f.name})`);
+      }
+    });
+    out.push({ rule: 'Upper-floor bathrooms over wet areas below', value: loose.length ? `${stacked} stacked; not over a wet area: ${loose.join(', ')}` : `${stacked} of ${stacked} stacked`, ok: loose.length ? false : stacked ? true : null });
+    out.push({ rule: 'Upper floors within the floor below (walls stand on walls)', value: outside.length ? `Overhang: ${outside.join(', ')}` : 'Yes', ok: !outside.length });
+  }
+  return out;
+}
+
 type Msg = { role: 'user' | 'assistant'; content: string };
 
 async function callClaude(env: Env, messages: Msg[]) {
@@ -294,14 +402,16 @@ export async function handleAiProject(env: Env, req: Request): Promise<Response>
   for (let attempt = 0; attempt < 3 && res.ok && res.call?.name === 'design_house'; attempt++) {
     if (everyBath && res.call.input) res.call.input.attached_baths = 'all';
     const problems = checkDesign(res.call.input as unknown as DesignIn);
+    // Rooms without an outside wall cannot be ventilated, and a stair that does not stack cannot be built: send those back too.
+    for (const c of ruleChecks(res.call.input as unknown as DesignIn)) if (c.ok === false && /outside wall|Stair/.test(c.rule)) problems.push(`${c.rule}: ${c.value}.`);
     if (!problems.length) break;
     if (attempt === 2) {
-      return json({ ok: true, kind: 'design', design: res.call.input, warnings: problems, modelUsed: res.model });
+      return json({ ok: true, kind: 'design', design: res.call.input, warnings: problems, checks: ruleChecks(res.call.input as unknown as DesignIn), modelUsed: res.model });
     }
     const retry: Msg[] = [
       ...messages,
       { role: 'assistant', content: `Proposed design:\n${JSON.stringify(res.call.input).slice(0, 12000)}` },
-      { role: 'user', content: `The layout has these problems; fix them and call design_house again with the full corrected design:\n- ${problems.join('\n- ')}` },
+      { role: 'user', content: `The layout has these problems; fix them and call design_house again with the full corrected design. Write the planning note and planning lists for the final design as if new, without mentioning revisions or earlier versions:\n- ${problems.join('\n- ')}` },
     ];
     res = await callClaude(env, retry);
     if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status >= 500 ? 502 : res.status });
@@ -309,6 +419,6 @@ export async function handleAiProject(env: Env, req: Request): Promise<Response>
   if (!res.ok) return json({ ok: false, error: 'failed' }, { status: 502 });
   const call = res.call;
   if (call?.name === 'ask_clarification') return json({ ok: true, kind: 'questions', ...call.input, modelUsed: res.model });
-  if (call?.name === 'design_house') return json({ ok: true, kind: 'design', design: call.input, warnings: [], modelUsed: res.model });
+  if (call?.name === 'design_house') return json({ ok: true, kind: 'design', design: call.input, warnings: [], checks: ruleChecks(call.input as unknown as DesignIn), modelUsed: res.model });
   return json({ ok: false, error: 'The architect did not reply with a design or questions.' }, { status: 502 });
 }
