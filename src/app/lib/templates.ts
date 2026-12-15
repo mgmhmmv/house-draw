@@ -1,29 +1,29 @@
 import type { BuildingProject } from '../../model/types';
-import {
-  createBlankEngineeringLot,
-  createCompactEcoBungalow,
-  createMaldivesTropicalVilla,
-  createModernCourtyardHouse,
-  createTwoStoryVilla,
-} from '../../model/presets';
 import { computeTotalFloorArea } from '../../engine/geometry';
 import type { ProjectSummary } from './api';
+import { buildFromDesign, type AiDesign } from './buildFromDesign';
+import { TEMPLATE_DESIGNS } from './templateDesigns';
 
 export interface Template {
   id: string;
   name: string;
   blurb: string;
   size: string;
+  /** The layout the template is built from; the Templates page draws it. */
+  design: AiDesign;
   create: () => BuildingProject;
 }
 
-export const TEMPLATES: Template[] = [
-  { id: 'blank', name: 'Blank site', blurb: 'An empty plot. Sketch it or describe it to the AI.', size: 'Any size', create: createBlankEngineeringLot },
-  { id: 'courtyard', name: 'Courtyard house', blurb: 'Single storey, three bedrooms around a court.', size: '14 × 11 m', create: createModernCourtyardHouse },
-  { id: 'maldives', name: 'Tropical residence', blurb: 'Cinder block, hip roof, R32 cooling, solar ready.', size: '14.5 × 11 m', create: createMaldivesTropicalVilla },
-  { id: 'villa', name: 'Two-storey villa', blurb: 'RC frame family villa over two levels.', size: '15 × 11 m', create: createTwoStoryVilla },
-  { id: 'eco', name: 'Eco bungalow', blurb: 'Compact and efficient, easy to build.', size: '10 × 8 m', create: createCompactEcoBungalow },
-];
+/**
+ * Maldivian house templates: 2000 and 3000 sq ft plots, one and two storeys, every bedroom with
+ * its own bathroom. Each layout was designed by the AI architect, reviewed by the engineer against
+ * the BS 8110 frame and checked against the planning rules, then fixed here so it opens the same
+ * every time. Building one runs the full engine: walls, doors, windows, structure, services.
+ */
+export const TEMPLATES: Template[] = TEMPLATE_DESIGNS.map((t) => ({
+  ...t,
+  create: () => buildFromDesign(t.design, { title: t.name, client: '', location: '' }),
+}));
 
 export const templateById = (id: string) => TEMPLATES.find((t) => t.id === id) ?? TEMPLATES[0];
 

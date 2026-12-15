@@ -9,6 +9,7 @@
  */
 import { attachedProblems, layoutProblems, wantsAttachedBaths } from '../shared/standards';
 import { Env, HttpError, json, readJson } from './http';
+import { keepAliveJson, readClaudeStream } from './claudeStream';
 
 const MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5-5'];
 
@@ -193,7 +194,7 @@ export interface DesignIn {
 /** Problems an architect would spot at a glance; empty when the layout can be built. */
 export function checkDesign(d: DesignIn): string[] {
   const out: string[] = [];
-  if (!d?.floors?.length) return ['No floors.'];
+  if (!Array.isArray(d?.floors) || !d.floors.length) return ['No floors: give floors as a list of { name, rooms }.'];
   const eps = 0.02;
   d.floors.forEach((f, fi) => {
     const rooms = (f.rooms ?? []).filter((r) => r.w > 0 && r.d > 0);
@@ -273,7 +274,7 @@ export interface RuleCheck {
  */
 export function ruleChecks(d: DesignIn): RuleCheck[] {
   const out: RuleCheck[] = [];
-  if (!d?.floors?.length || !d.plot) return out;
+  if (!Array.isArray(d?.floors) || !d.floors.length || !d.plot) return out;
   // The model sometimes sends numbers as strings: read them as numbers, and skip the site rules if they are not.
   d = { ...d, plot: { width: Number(d.plot.width), depth: Number(d.plot.depth) }, offset: { x: Number(d.offset?.x ?? 0), y: Number(d.offset?.y ?? 0) } };
   if (![d.plot.width, d.plot.depth, d.offset.x, d.offset.y].every(Number.isFinite)) out.push({ rule: 'Plot and setbacks', value: 'The plot size or the building position is missing', ok: false });
@@ -354,6 +355,26 @@ export function ruleChecks(d: DesignIn): RuleCheck[] {
 
 export type DesignForChecks = DesignIn;
 
+/**
+ * The model now and then returns a nested part of the design (floors, plot, roof…) as a JSON
+ * string instead of an object. Read those back into objects before anything checks or builds it.
+ */
+export function normalizeDesign(input: Record<string, unknown> | undefined): void {
+  if (!input) return;
+  for (const k of ['floors', 'plot', 'offset', 'roof', 'site', 'services', 'finishes', 'planning', 'assumptions']) {
+    const v = input[k];
+    if (typeof v === 'string') {
+      try {
+        input[k] = JSON.parse(v);
+      } catch {
+        /* left as is; the checks report it */
+      }
+    }
+  }
+  const floors = input.floors as { rooms?: unknown }[] | undefined;
+  if (Array.isArray(floors)) for (const f of floors) if (typeof f?.rooms === 'string') try { f.rooms = JSON.parse(f.rooms as string); } catch { /* reported by the checks */ }
+}
+
 type Msg = { role: 'user' | 'assistant'; content: string };
 
 async function callClaude(env: Env, messages: Msg[]) {
@@ -364,10 +385,10 @@ async function callClaude(env: Env, messages: Msg[]) {
       method: 'POST',
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY!, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       // Medium effort: enough thought for a sound layout without spending the output on it.
-      body: JSON.stringify({ model, max_tokens: 16000, output_config: { effort: 'medium' }, system: SYSTEM, tools: TOOLS, tool_choice: { type: 'auto' }, messages }),
+      body: JSON.stringify({ model, max_tokens: 32000, stream: true, output_config: { effort: 'medium' }, system: SYSTEM, tools: TOOLS, tool_choice: { type: 'auto' }, messages }),
     });
     if (resp.ok) {
-      const data = (await resp.json()) as { stop_reason?: string; content?: { type: string; name?: string; input?: Record<string, unknown> }[] };
+      const data = await readClaudeStream(resp);
       // A reply cut off at the token limit carries a partial design: never build from it.
       if (data.stop_reason === 'max_tokens') return { ok: false as const, status: 502, error: 'The design ran too long. Try a simpler brief or fewer floors.' };
       if (data.stop_reason === 'refusal') return { ok: false as const, status: 502, error: 'The architect declined this request.' };
@@ -385,6 +406,11 @@ export async function handleAiProject(env: Env, req: Request): Promise<Response>
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (!env.ANTHROPIC_API_KEY) return json({ ok: false, error: 'NO_CLAUDE_KEY' }, { status: 503 });
   const body = await readJson<{ known?: Record<string, string>; turns?: { role: 'user' | 'assistant'; text: string }[] }>(req, 512 * 1024);
+  // A design can take minutes: answer at once and keep the browser's connection alive meanwhile.
+  return keepAliveJson(() => designFrom(env, body));
+}
+
+async function designFrom(env: Env, body: { known?: Record<string, string>; turns?: { role: 'user' | 'assistant'; text: string }[] }): Promise<Response> {
   const turns = (Array.isArray(body.turns) ? body.turns : [])
     .filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string' && t.text.trim())
     .slice(-12)
@@ -408,6 +434,7 @@ export async function handleAiProject(env: Env, req: Request): Promise<Response>
   if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status >= 500 ? 502 : res.status });
   // Two rounds of self-correction if the layout does not hold together.
   for (let attempt = 0; attempt < 3 && res.ok && res.call?.name === 'design_house'; attempt++) {
+    normalizeDesign(res.call.input);
     if (everyBath && res.call.input) res.call.input.attached_baths = 'all';
     const problems = checkDesign(res.call.input as unknown as DesignIn);
     // Rooms without an outside wall cannot be ventilated, and a stair that does not stack cannot be built: send those back too.
@@ -426,6 +453,7 @@ export async function handleAiProject(env: Env, req: Request): Promise<Response>
   }
   if (!res.ok) return json({ ok: false, error: 'failed' }, { status: 502 });
   const call = res.call;
+  if (call?.name === 'design_house') normalizeDesign(call.input);
   if (call?.name === 'ask_clarification') return json({ ok: true, kind: 'questions', ...call.input, modelUsed: res.model });
   if (call?.name === 'design_house') return json({ ok: true, kind: 'design', design: call.input, warnings: [], checks: ruleChecks(call.input as unknown as DesignIn), modelUsed: res.model });
   return json({ ok: false, error: 'The architect did not reply with a design or questions.' }, { status: 502 });

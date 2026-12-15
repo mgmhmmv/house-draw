@@ -6,7 +6,7 @@
  * architect. It argues from those numbers only and never sizes members itself: the engine does.
  */
 import { Env, HttpError, json, readJson } from './http';
-import { ruleChecks, type DesignForChecks } from './aiProject';
+import { normalizeDesign, ruleChecks, type DesignForChecks } from './aiProject';
 
 const MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5-5'];
 
@@ -56,7 +56,8 @@ export async function handleAiEngineer(env: Env, req: Request): Promise<Response
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (!env.ANTHROPIC_API_KEY) return json({ ok: false, error: 'NO_CLAUDE_KEY' }, { status: 503 });
   const body = await readJson<{ design?: DesignForChecks & { name?: string; summary?: string }; facts?: string; history?: string; brief?: string; round?: number }>(req, 512 * 1024);
-  if (!body.design?.floors?.length) throw new HttpError(400, 'no_design');
+  normalizeDesign(body.design as unknown as Record<string, unknown>);
+  if (!Array.isArray(body.design?.floors) || !body.design.floors.length) throw new HttpError(400, 'no_design');
   const layout = body.design.floors
     .map((f) => `${f.name}:\n${(f.rooms ?? []).map((r) => `  ${r.name} (${r.category}) x ${r.x} y ${r.y} w ${r.w} d ${r.d}`).join('\n')}`)
     .join('\n');

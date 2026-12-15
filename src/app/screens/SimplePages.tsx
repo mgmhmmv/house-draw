@@ -6,7 +6,7 @@ import { useTheme } from '../lib/hooks';
 import { TEMPLATES } from '../lib/templates';
 import { Avatar, Button, Field, Input, LogoMark, Segmented, toast } from '../ui';
 import { getStudio, saveStudio, type StudioProfile } from '../lib/studio';
-import { PlanGlyph } from './PlanGlyph';
+import { TemplatePlan } from './TemplatePlan';
 import { PeopleSettings } from './PeopleSettings';
 
 function Page({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
@@ -21,16 +21,16 @@ function Page({ title, subtitle, children }: { title: string; subtitle?: string;
 
 export function TemplatesPage({ onUse }: { onUse: (templateId: string) => void }) {
   return (
-    <Page title="Templates" subtitle="Starting points with a full drawing set: plans, elevations, structure, MEP and a priced BOQ.">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+    <Page title="Templates" subtitle="Modern Maldivian houses on 2000 and 3000 sq ft plots, every bedroom with its own bathroom. Each opens with a full drawing set: plans, elevations, structure, MEP and a priced BOQ.">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {TEMPLATES.map((t) => (
           <button
             key={t.id}
             onClick={() => onUse(t.id)}
             className="group overflow-hidden rounded-card border border-line bg-surface text-left transition-all hover:-translate-y-0.5 hover:shadow-float"
           >
-            <div className="h-44 bg-raised bg-blueprint px-10 py-6">
-              {t.id === 'blank' ? <div className="h-full w-full rounded-lg border-2 border-dashed border-line-strong" /> : <PlanGlyph seed={t.id} rooms={t.id === 'eco' ? 4 : 7} levels={t.id === 'villa' ? 2 : 1} />}
+            <div className="h-60 bg-raised bg-blueprint px-5 py-4">
+              <TemplatePlan create={t.create} />
             </div>
             <div className="border-t border-line p-4">
               <div className="flex items-center justify-between">
