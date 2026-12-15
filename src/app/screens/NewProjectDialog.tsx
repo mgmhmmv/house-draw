@@ -89,7 +89,7 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'blank' }: {
       onClose={onClose}
       wide
       title="New project"
-      description="Start from a blank site or a template. You can change everything later."
+      description="Start from a blank site or describe it to the AI. You can change everything later."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -156,8 +156,9 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'blank' }: {
           />
         </div>
       )}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {TEMPLATES.map((t) => {
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {/* Blank, plus the template picked on the Templates page when the dialog was opened from there. */}
+        {TEMPLATES.filter((t) => t.id === 'blank' || t.id === initialTemplate).map((t) => {
           const active = t.id === template;
           return (
             <button
