@@ -14,6 +14,10 @@ import { Dwg_File_Type, LibreDwg, createModule } from '@mlightcad/libredwg-web';
 import wasm from '../node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm';
 import { Env, HttpError, json, readJson } from './http';
 import { keepAliveJson, readClaudeStream } from './claudeStream';
+import { cleanText, regions, vectorsOf, type Ent } from './cadVectors';
+
+export { cleanText };
+export type { CadRegion, CadText } from './cadVectors';
 
 const CAD_MAX = 60 * 1024 * 1024;
 export const PDF_MAX = 20 * 1024 * 1024;
@@ -45,195 +49,7 @@ function libredwg(): Promise<LibreDwg> {
   return lib;
 }
 
-type P = { x: number; y: number };
-interface Ent {
-  type: string;
-  isInPaperSpace?: boolean;
-  startPoint?: P;
-  endPoint?: P;
-  vertices?: P[];
-  center?: P;
-  radius?: number;
-  insertionPoint?: P;
-  position?: P;
-  text?: string;
-  textHeight?: number;
-  height?: number;
-  definitionPoint?: P;
-  textPoint?: P;
-  measurement?: number;
-}
-export interface CadText {
-  t: string;
-  x: number;
-  y: number;
-  h: number;
-}
-export interface CadRegion {
-  id: number;
-  bbox: [number, number, number, number];
-  n: number;
-  texts: CadText[];
-}
-
 const UNIT_M: Record<number, [string, number]> = { 1: ['in', 0.0254], 2: ['ft', 0.3048], 4: ['mm', 0.001], 5: ['cm', 0.01], 6: ['m', 1] };
-
-/** MTEXT formatting codes out, paragraph breaks to spaces. */
-export function cleanText(s: string): string {
-  return s
-    .replace(/\\P/g, ' ')
-    .replace(/\\[ACcFfHhQTWp][^;\\]*;/g, '')
-    .replace(/\\[LlOoKk]/g, '')
-    .replace(/\\S([^;]*)[#^/]([^;]*);/g, '$1/$2')
-    .replace(/%%[cC]/g, 'Ø')
-    .replace(/%%[dD]/g, '°')
-    .replace(/%%[pP]/g, '±')
-    .replace(/%%[uUoOkK]/g, '')
-    .replace(/[{}]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function points(e: Ent): P[] {
-  switch (e.type) {
-    case 'LINE':
-      return e.startPoint && e.endPoint ? [e.startPoint, e.endPoint] : [];
-    case 'LWPOLYLINE':
-    case 'POLYLINE2D':
-    case 'POLYLINE3D':
-      return (e.vertices ?? []).filter((v) => v && Number.isFinite(v.x));
-    case 'CIRCLE':
-    case 'ARC':
-      return e.center && e.radius ? [{ x: e.center.x - e.radius, y: e.center.y - e.radius }, { x: e.center.x + e.radius, y: e.center.y + e.radius }] : [];
-    case 'TEXT':
-    case 'MTEXT':
-      return e.startPoint ? [e.startPoint] : e.insertionPoint ? [e.insertionPoint] : e.position ? [e.position] : [];
-    case 'INSERT':
-      return e.insertionPoint ? [e.insertionPoint] : [];
-    case 'DIMENSION':
-      return [e.definitionPoint, e.textPoint].filter((p): p is P => !!p);
-    default:
-      return [];
-  }
-}
-
-/**
- * The separate drawings in model space: entities are marked on a coarse grid, the marks grown a
- * little, and each connected patch is one drawing (a framed sheet, or a plan on its own).
- */
-/** Axis-aligned closed rectangles drawn as polylines: candidate sheet frames. */
-function rectOf(e: Ent): [number, number, number, number] | null {
-  if ((e.type !== 'LWPOLYLINE' && e.type !== 'POLYLINE2D') || !e.vertices || e.vertices.length < 4 || e.vertices.length > 5) return null;
-  const xs = e.vertices.map((v) => v.x), ys = e.vertices.map((v) => v.y);
-  const b: [number, number, number, number] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  const w = b[2] - b[0], h = b[3] - b[1];
-  if (!(w > 0 && h > 0)) return null;
-  const tol = Math.max(w, h) * 0.002;
-  const onEdge = e.vertices.every((v) => (Math.abs(v.x - b[0]) < tol || Math.abs(v.x - b[2]) < tol) && (Math.abs(v.y - b[1]) < tol || Math.abs(v.y - b[3]) < tol));
-  return onEdge ? b : null;
-}
-
-function regions(ents: Ent[]): CadRegion[] {
-  const pts = ents.map(points);
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const ps of pts) for (const p of ps) if (Number.isFinite(p.x) && Number.isFinite(p.y)) {
-    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
-  }
-  if (!Number.isFinite(x0)) return [];
-
-  // Sheets drawn in model space sit in frames, often edge to edge: each innermost frame is one
-  // region. What lies outside every frame is grouped by the gaps between drawings.
-  const extArea = (x1 - x0) * (y1 - y0);
-  const inside = (a: number[], b: number[]) => a[0] >= b[0] - 1e-6 && a[1] >= b[1] - 1e-6 && a[2] <= b[2] + 1e-6 && a[3] <= b[3] + 1e-6;
-  let frames: [number, number, number, number][] = [];
-  for (const e of ents) {
-    const r = rectOf(e);
-    if (!r || (r[2] - r[0]) * (r[3] - r[1]) < extArea * 0.0005) continue;
-    const tol = Math.max(r[2] - r[0], r[3] - r[1]) * 0.01;
-    if (!frames.some((f) => f.every((v, i) => Math.abs(v - r[i]) < tol))) frames.push(r);
-  }
-  frames = frames.filter((f) => !frames.some((g) => g !== f && inside(g, f) && (g[2] - g[0]) * (g[3] - g[1]) < (f[2] - f[0]) * (f[3] - f[1]) * 0.95));
-  const frameOf = (p: P) => {
-    let best = -1, area = Infinity;
-    frames.forEach((f, i) => {
-      const a = (f[2] - f[0]) * (f[3] - f[1]);
-      if (p.x >= f[0] && p.x <= f[2] && p.y >= f[1] && p.y <= f[3] && a < area) (best = i), (area = a);
-    });
-    return best;
-  };
-  const inFrame = pts.map((ps) => (ps.length ? frameOf(ps[0]) : -1));
-  const framed: CadRegion[] = frames.map((f) => ({ id: 0, bbox: f, n: 0, texts: [] }));
-
-  const N = 700;
-  const cell = Math.max(x1 - x0, y1 - y0) / N || 1;
-  const W = Math.floor((x1 - x0) / cell) + 1, H = Math.floor((y1 - y0) / cell) + 1;
-  const grid = new Uint8Array(W * H);
-  const ci = (p: P) => [Math.min(W - 1, Math.max(0, Math.floor((p.x - x0) / cell))), Math.min(H - 1, Math.max(0, Math.floor((p.y - y0) / cell)))];
-  const mark = (a: P, b: P) => {
-    const [ax, ay] = ci(a), [bx, by] = ci(b);
-    const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
-    for (let s = 0; s <= steps; s++) grid[Math.round(ay + ((by - ay) * s) / steps) * W + Math.round(ax + ((bx - ax) * s) / steps)] = 1;
-  };
-  pts.forEach((ps, i) => {
-    if (!ps.length || inFrame[i] >= 0) return;
-    if (ents[i].type === 'CIRCLE' || ents[i].type === 'ARC') {
-      const [a, b] = ps;
-      mark(a, { x: b.x, y: a.y }); mark({ x: b.x, y: a.y }, b); mark(b, { x: a.x, y: b.y }); mark({ x: a.x, y: b.y }, a);
-    } else if (ps.length === 1) mark(ps[0], ps[0]);
-    else for (let k = 1; k < ps.length; k++) mark(ps[k - 1], ps[k]);
-  });
-  // Grow marks by two cells so a drawing's parts join, then label connected patches.
-  const R = 2;
-  const grown = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (grid[y * W + x])
-    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
-      const X = x + dx, Y = y + dy;
-      if (X >= 0 && Y >= 0 && X < W && Y < H) grown[Y * W + X] = 1;
-    }
-  const label = new Int32Array(W * H).fill(-1);
-  const boxes: [number, number, number, number][] = [];
-  const stack: number[] = [];
-  for (let s = 0; s < W * H; s++) {
-    if (!grown[s] || label[s] >= 0) continue;
-    const id = boxes.length;
-    const b: [number, number, number, number] = [W, H, -1, -1];
-    label[s] = id;
-    stack.push(s);
-    while (stack.length) {
-      const c = stack.pop()!;
-      const x = c % W, y = (c / W) | 0;
-      b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y);
-      for (const n of [c - 1, c + 1, c - W, c + W]) {
-        if (n < 0 || n >= W * H || label[n] >= 0 || !grown[n]) continue;
-        if ((n === c - 1 && x === 0) || (n === c + 1 && x === W - 1)) continue;
-        label[n] = id;
-        stack.push(n);
-      }
-    }
-    boxes.push(b);
-  }
-  const out: CadRegion[] = boxes.map((b, id) => ({ id, bbox: [x0 + b[0] * cell, y0 + b[1] * cell, x0 + (b[2] + 1) * cell, y0 + (b[3] + 1) * cell], n: 0, texts: [] }));
-  pts.forEach((ps, i) => {
-    if (!ps.length) return;
-    const [gx, gy] = ci(ps[0]);
-    const r = inFrame[i] >= 0 ? framed[inFrame[i]] : out[label[gy * W + gx]];
-    if (!r) return;
-    r.n++;
-    const e = ents[i];
-    if ((e.type === 'TEXT' || e.type === 'MTEXT') && e.text) {
-      const t = cleanText(e.text);
-      if (t) r.texts.push({ t: t.slice(0, 160), x: ps[0].x, y: ps[0].y, h: e.textHeight ?? e.height ?? 0 });
-    } else if (e.type === 'DIMENSION' && e.measurement && e.textPoint) {
-      r.texts.push({ t: `DIM ${Math.round(e.measurement * 1000) / 1000}`, x: e.textPoint.x, y: e.textPoint.y, h: 0 });
-    }
-  });
-  const total = ents.length;
-  // A frame is kept however little it holds (a cover sheet is mostly its title block).
-  return [...framed.filter((r) => r.n >= 5), ...out.filter((r) => r.n >= Math.max(15, total * 0.002))]
-    .map((r) => ({ ...r, texts: r.texts.sort((a, b) => b.h - a.h).slice(0, 600) }))
-    .sort((a, b) => b.bbox[3] - a.bbox[3] || a.bbox[0] - b.bbox[0])
-    .map((r, i) => ({ ...r, id: i + 1 }));
-}
 
 async function handleCad(req: Request): Promise<Response> {
   const name = decodeURIComponent(req.headers.get('x-file-name') ?? 'drawing.dwg');
@@ -251,10 +67,13 @@ async function handleCad(req: Request): Promise<Response> {
     L.dwg_free(ptr);
   }
   const ents = (db.entities as unknown as Ent[]).filter((e) => !e.isInPaperSpace);
+  const blocks = new Map<string, Ent[]>();
+  for (const b of ((db.tables as { BLOCK_RECORD?: { entries?: { name: string; entities?: Ent[] }[] } }).BLOCK_RECORD?.entries ?? []))
+    if (b.name && !b.name.startsWith('*Model') && !b.name.startsWith('*Paper') && b.entities?.length) blocks.set(b.name, b.entities);
   const units = UNIT_M[Number((db.header as { INSUNITS?: number }).INSUNITS)] ?? null;
   // Text with a bare & would make the SVG invalid XML.
   const svg = L.dwg_to_svg(db).replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
-  return json({ ok: true, name, units: units?.[0] ?? 'unknown', unitToM: units?.[1] ?? null, regions: regions(ents), svg });
+  return json({ ok: true, name, units: units?.[0] ?? 'unknown', unitToM: units?.[1] ?? null, regions: regions(ents), svg, vectors: vectorsOf(ents, blocks) });
 }
 
 // ---- Reading the drawing with Claude --------------------------------------------------------
@@ -283,6 +102,8 @@ const READ_TOOL = {
             name: { type: 'string', description: 'e.g. Ground floor plan' },
             region: { type: 'number', description: 'CAD only: the region id the plan is in.' },
             page: { type: 'number', description: 'PDF only: the page number the plan is on.' },
+            level_m: { type: 'number', description: 'Finished floor level of this storey in metres above the ground datum (FGL / ±0.00), as written on the sections or elevations (e.g. +0.45, +3.65). Leave out if not written.' },
+            floor_to_floor_m: { type: 'number', description: 'Floor-to-floor height from this storey to the next in metres, as written or as the difference of the written levels. Leave out if not written.' },
           },
           required: ['name'],
         },
@@ -293,6 +114,23 @@ const READ_TOOL = {
         properties: { region: { type: 'number' }, page: { type: 'number' } },
       },
       plot: { type: 'string', description: 'Plot size and shape if stated (e.g. "50 × 60 ft"), else empty.' },
+      openings: {
+        type: 'array',
+        description: 'The door and window schedule, one entry per type tag (D1, D12, W06…), copied from the schedule table or the elevation of each type. Sizes exactly as written, in millimetres. Leave the array empty if the set has no schedule.',
+        items: {
+          type: 'object',
+          properties: {
+            tag: { type: 'string', description: 'The tag as written, e.g. D12 or W06.' },
+            kind: { type: 'string', enum: ['door', 'window'] },
+            width_mm: { type: 'number' },
+            height_mm: { type: 'number' },
+            sill_mm: { type: 'number', description: 'Windows: sill height above the floor, if written.' },
+            type: { type: 'string', description: 'As described: e.g. "single swing timber", "double", "sliding", "louvred", "fixed glass", "aluminium casement".' },
+          },
+          required: ['tag', 'kind'],
+        },
+      },
+      roof: { type: 'string', enum: ['flat', 'hip', 'gable', 'shed', ''], description: 'The roof form drawn, or empty.' },
     },
     required: ['summary', 'floors'],
   },
@@ -313,7 +151,7 @@ async function handleRead(env: Env, req: Request): Promise<Response> {
         headers: { 'x-api-key': env.ANTHROPIC_API_KEY!, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
         body: JSON.stringify({
           model,
-          max_tokens: 4000,
+          max_tokens: 8000,
           stream: true,
           system: 'You read architectural drawings for a Maldivian practice. Always answer by calling drawing_summary. Report only what the drawing shows; leave a field empty rather than guess.',
           tools: [READ_TOOL],

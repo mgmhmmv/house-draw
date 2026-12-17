@@ -4,6 +4,8 @@
  * is read first for what it is and for the project and client details in its title block.
  */
 import { ATOLL_NAMES } from './maldivesLocations';
+import type { MeasuredFloor } from '../../import/buildMeasured';
+import type { CadVectors } from '../../import/cadMeasure';
 
 export interface DrawingRead {
   summary: string;
@@ -14,8 +16,19 @@ export interface DrawingRead {
   atoll?: string;
   island?: string;
   plot?: string;
-  floors: { name: string; region?: number; page?: number }[];
+  floors: { name: string; region?: number; page?: number; level_m?: number; floor_to_floor_m?: number }[];
   site_plan?: { region?: number; page?: number };
+  /** The door and window schedule as written on the drawing. */
+  openings?: ScheduleEntry[];
+  roof?: 'flat' | 'hip' | 'gable' | 'shed' | '';
+}
+export interface ScheduleEntry {
+  tag: string;
+  kind: 'door' | 'window';
+  width_mm?: number;
+  height_mm?: number;
+  sill_mm?: number;
+  type?: string;
 }
 
 /** What goes to the architect with every request. */
@@ -32,6 +45,10 @@ export interface Drawing {
   payload: DrawingPayload;
   /** Images to show the user what was found (CAD plans as cut out). */
   previews: { label: string; src: string }[];
+  /** The plans read by measurement, to build the project exactly as drawn. */
+  measured?: MeasuredFloor[];
+  /** A CAD file's vectors, to draw each measured floor's region as its reference sheet. */
+  cadVectors?: CadVectors;
 }
 
 interface CadText {
@@ -120,14 +137,23 @@ export async function readDrawing(file: File, phase: (s: string) => void): Promi
     phase('Reading the drawing…');
     const pdf = base64(await file.arrayBuffer());
     const r = await read({ pdf, name });
-    return { name, kind: 'pdf', read: r, payload: { pdf, notes: r.floors.length ? `Floor plans: ${r.floors.map((f) => `${f.name}${f.page ? ` (page ${f.page})` : ''}`).join('; ')}.` : '' }, previews: [] };
+    // Then each plan sheet measured from its own lines, so the model is the drawing, not a likeness.
+    let measured: MeasuredFloor[] | undefined;
+    try {
+      const { measurePdf } = await import('../../import/pdfMeasure');
+      const plans = r.floors.filter((f) => f.page && !/roof/i.test(f.name)).map((f) => ({ name: f.name, page: f.page!, level: f.level_m, f2f: f.floor_to_floor_m }));
+      measured = await measurePdf(await file.arrayBuffer(), plans, phase);
+    } catch (e) {
+      console.warn('measured reading failed', e);
+    }
+    return { name, kind: 'pdf', read: r, measured, payload: { pdf, notes: r.floors.length ? `Floor plans: ${r.floors.map((f) => `${f.name}${f.page ? ` (page ${f.page})` : ''}`).join('; ')}.` : '' }, previews: [] };
   }
   if (!/\.(dwg|dxf)$/i.test(name)) throw new Error('Upload a PDF, DWG or DXF file.');
   if (file.size > CAD_MAX) throw new Error('The CAD file is larger than 60 MB.');
   phase('Opening the CAD file…');
   const r = await fetch('/api/drawing/cad', { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name) }, body: file });
   if (!r.ok) throw new Error(await errorOf(r, 'The CAD file could not be opened.'));
-  const cad = (await r.json()) as { units: string; unitToM: number | null; regions: CadRegion[]; svg: string };
+  const cad = (await r.json()) as { units: string; unitToM: number | null; regions: CadRegion[]; svg: string; vectors?: CadVectors };
   if (!cad.regions.length) throw new Error('No drawing was found in this file.');
   // Assume millimetres when the file does not say: Maldivian drawings are drawn in mm.
   const toM = cad.unitToM ?? 0.001;
@@ -178,5 +204,18 @@ export async function readDrawing(file: File, phase: (s: string) => void): Promi
       .join('; ');
     notes.push(`Image ${i + 1} (${w.label}): ${im.w} × ${im.h} px covering ${fmt((bx1 - bx0) * toM)} × ${fmt((by1 - by0) * toM)} m, so 1 m = ${fmt(im.w / ((bx1 - bx0) * toM))} px. Text in it, at metres from its left and bottom edges: ${texts || '(none)'}`);
   }
-  return { name, kind: 'cad', read: rd, payload: { images, notes: notes.join('\n\n') }, previews };
+  // Then each plan region measured from its own lines, as a PDF sheet is.
+  let measured: MeasuredFloor[] | undefined;
+  if (cad.vectors) {
+    try {
+      const { measureCad } = await import('../../import/cadMeasure');
+      const plans = rd.floors
+        .filter((f) => f.region != null && byId.has(Number(f.region)) && !/roof/i.test(f.name))
+        .map((f) => ({ name: f.name, bbox: byId.get(Number(f.region))!.bbox, level: f.level_m, f2f: f.floor_to_floor_m }));
+      measured = measureCad(cad.vectors, plans, cad.unitToM, phase);
+    } catch (e) {
+      console.warn('measured reading failed', e);
+    }
+  }
+  return { name, kind: 'cad', read: rd, measured, cadVectors: measured?.length ? cad.vectors : undefined, payload: { images, notes: notes.join('\n\n') }, previews };
 }

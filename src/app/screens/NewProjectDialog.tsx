@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, FileUp, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useRouter } from '../lib/router';
@@ -11,6 +11,8 @@ import { AiProjectDesigner } from './AiProjectDesigner';
 import { buildFromDesign, type AiDesign } from '../lib/buildFromDesign';
 import { readDrawing, type Drawing } from '../lib/drawingInput';
 import { ATOLL_NAMES } from '../lib/maldivesLocations';
+import { buildMeasured } from '../../import/buildMeasured';
+import type { BuildingProject } from '../../model/types';
 
 
 /** How the project starts: chosen first, unless a template was picked on the Templates page. */
@@ -34,6 +36,11 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'ai' }: { op
   const [file, setFile] = useState<File | null>(null);
   const [drawing, setDrawing] = useState<Drawing | null>(null);
   const [reading, setReading] = useState('');
+  // The building as drawn, built once per drawing; the name and client go on when it is created.
+  const asDrawn = useMemo(
+    () => (drawing?.measured?.length ? buildMeasured(drawing.measured, { title: drawing.read.project_name?.trim() || drawing.name.replace(/\.[^.]+$/, ''), client: '', location: '' }, { schedule: drawing.read.openings, roof: drawing.read.roof }) : null),
+    [drawing]
+  );
   const [readError, setReadError] = useState('');
   const [found, setFound] = useState('');
   const picker = useRef<HTMLInputElement>(null);
@@ -87,8 +94,8 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'ai' }: { op
     }
   };
 
-  const create = async (design?: AiDesign) => {
-    const title = name.trim() || design?.name?.trim() || '';
+  const create = async (design?: AiDesign, built?: BuildingProject) => {
+    const title = name.trim() || design?.name?.trim() || built?.meta.title.trim() || '';
     if (!title) {
       setError('Give the project a name.');
       return;
@@ -98,14 +105,45 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'ai' }: { op
     try {
       const t = TEMPLATES.find((x) => x.id === template) ?? TEMPLATES[0];
       const clientName = (customer?.name ?? client).trim();
-      const model = design ? buildFromDesign(design, { title, client: clientName, clientPhone: phone.trim(), location }) : t.create();
+      const model = built ?? (design ? buildFromDesign(design, { title, client: clientName, clientPhone: phone.trim(), location }) : t.create());
       model.meta = { ...model.meta, title, client: clientName, clientPhone: phone.trim(), location };
-      const { project } = await api.createProject({ name: title, client: clientName, location, template: design ? (drawing ? 'drawing' : 'ai') : t.id, summary: summarize(model), model });
+      const { project } = await api.createProject({ name: title, client: clientName, location, template: built ? 'drawing' : design ? (drawing ? 'drawing' : 'ai') : t.id, summary: summarize(model), model });
       // The drawing it was redrawn from stays with the project.
       if (drawing && file && file.size <= 25 * 1024 * 1024)
         await fetch(`/api/projects/${project.id}/files?name=${encodeURIComponent(file.name)}&kind=attachment`, { method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file })
           .then((r) => r.ok || toast('Project created, but the drawing could not be attached.'))
           .catch(() => toast('Project created, but the drawing could not be attached.'));
+      // Built as drawn: each floor keeps its sheet, lying under the model as its reference.
+      if (built && drawing?.measured?.length && file) {
+        try {
+          // PDF pages rendered as they are; CAD regions drawn from their vectors.
+          let sheets: { i: number; page?: number; blob: Blob; x: number; y: number; w: number; h: number }[] = [];
+          const measured = drawing.measured;
+          if (drawing.kind === 'pdf') {
+            const { renderSheets } = await import('../../import/pdfMeasure');
+            sheets = (await renderSheets(await file.arrayBuffer(), measured)).map((sh) => ({ ...sh, i: measured.findIndex((f) => f.page === sh.page) }));
+          } else if (drawing.cadVectors) {
+            const { renderCadSheet } = await import('../../import/cadMeasure');
+            for (const [i, f] of measured.entries()) {
+              const sh = await renderCadSheet(drawing.cadVectors, f);
+              if (sh) sheets.push({ ...sh, i });
+            }
+          }
+          let placed = 0;
+          for (const sh of sheets) {
+            const lvl = model.levels[sh.i];
+            if (!lvl) continue;
+            const r = await fetch(`/api/projects/${project.id}/files?name=${encodeURIComponent(`${lvl.name} – sheet${sh.page ? ` p${sh.page}` : ''}.webp`)}&kind=trace`, { method: 'POST', headers: { 'content-type': 'image/webp' }, body: sh.blob });
+            if (!r.ok) continue;
+            const { file: f } = (await r.json()) as { file: { id: string } };
+            lvl.reference = { src: `/api/projects/${project.id}/files/${f.id}`, x: sh.x, y: sh.y, w: sh.w, h: sh.h, page: sh.page, name: drawing.name };
+            placed++;
+          }
+          if (placed) await api.saveModel(project.id, { model, summary: summarize(model), baseVersion: project.version, source: 'import', label: 'Drawing sheets kept as reference' });
+        } catch {
+          toast('Project created, but the drawing sheets could not be kept under the plans.');
+        }
+      }
       if (customer) {
         // Link the project so it shows on the client's page; a failure here shouldn't lose the project.
         await billing.setCustomer(project.id, customer.id).catch(() => toast('Project created, but it could not be linked to the client.'));
@@ -283,10 +321,74 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'ai' }: { op
         </div>
       </div>
 
+      {drawing?.measured?.length ? (
+        <div className="mt-7 rounded-[14px] border border-line bg-surface p-4">
+          <p className="text-[14px] font-medium text-ink">Build it as drawn</p>
+          <p className="mt-1 text-[13px] leading-relaxed text-ink-2">Measured from the sheets' own lines and dimension figures: every wall, door, window, column and stair where the drawing puts it. The standards are then checked against it, and nothing is moved.</p>
+          <ul className="mt-3 space-y-1.5 text-[13px] text-ink-2">
+            {drawing.measured.map((f) => {
+              const p = f.plan;
+              const n = (k: string) => p.openings.filter((o) => o.kind === k).length;
+              const span = (a: { at: number }[]) => (a.length > 1 ? Math.round((a[a.length - 1].at - a[0].at) * 1000) : 0);
+              return (
+                <li key={f.page}>
+                  <span className="font-medium text-ink">{f.name}</span> · page {f.page} · {p.walls.length} walls, {n('door')} doors, {n('window')} windows, {p.rooms.length} rooms, {p.columns.length} columns · grid {span(p.grid.x)} × {span(p.grid.y)} mm
+                  {p.checks
+                    .filter((c) => !c.ok)
+                    .map((c) => (
+                      <span key={c.what} className="block text-2xs text-warn">
+                        {c.what}: the drawing writes {c.drawn} mm overall, its own spans add up to {c.measured} mm.
+                      </span>
+                    ))}
+                </li>
+              );
+            })}
+          </ul>
+          {asDrawn && (
+            <div className="mt-3 text-[13px] text-ink-2">
+              {(() => {
+                const fails = asDrawn.standards.filter((c) => c.status === 'fail');
+                const reviews = asDrawn.standards.filter((c) => c.status === 'review');
+                const notes = asDrawn.report.flatMap((r) => r.notes);
+                return (
+                  <>
+                    <p>
+                      Standards on the building as drawn: <span className={fails.length ? 'text-warn' : ''}>{fails.length} not met</span>, {reviews.length} to review. They are listed under Standards & checks in the project.
+                    </p>
+                    {notes.length > 0 && (
+                      <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-2xs text-ink-3">
+                        {notes.slice(0, 6).map((n) => (
+                          <li key={n}>{n}</li>
+                        ))}
+                        {notes.length > 6 && <li>and {notes.length - 6} more.</li>}
+                      </ul>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          )}
+          <p className="mt-2 text-2xs text-ink-3">
+            {drawing.read.openings?.length ? `Door and window sizes from the drawing's schedule (${drawing.read.openings.length} types).` : 'No door and window schedule was found: openings take the sizes measured on the plan.'}
+            {drawing.read.floors.some((f) => f.level_m != null) ? ` Floor levels as written: ${drawing.read.floors.filter((f) => f.level_m != null).map((f) => `+${f.level_m!.toFixed(2)}`).join(', ')}.` : ''}
+          </p>
+          <div className="mt-4 flex justify-end">
+            <Button
+              variant="primary"
+              loading={busy}
+              onClick={() => {
+                if (asDrawn) void create(undefined, structuredClone(asDrawn.project));
+              }}
+            >
+              <FileUp className="h-4 w-4" /> Create it as drawn
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {mode !== 'template' ? (
         <div className="mt-7">
           <p className="mb-3 flex items-center gap-1.5 text-[13px] font-medium text-ink-2">
-            <Sparkles className="h-4 w-4 text-accent" /> {drawing ? 'Redraw it' : 'Describe the house'}
+            <Sparkles className="h-4 w-4 text-accent" /> {drawing?.measured?.length ? 'Or have the AI redraw it with changes' : drawing ? 'Redraw it' : 'Describe the house'}
           </p>
           <AiProjectDesigner
             key={drawing?.name ?? 'new'}

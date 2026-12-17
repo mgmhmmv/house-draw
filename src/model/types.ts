@@ -444,6 +444,11 @@ export interface FloorLevel {
   furniture: FurnitureItem[];
   mepNodes: MEPNode[];
   mepCircuits: MEPCircuit[];
+  /**
+   * The drawing sheet this floor was built from, kept as its reference: the sheet as an image,
+   * placed in plan metres (top-left corner and size) so it lies exactly under the model.
+   */
+  reference?: { src: string; x: number; y: number; w: number; h: number; page?: number; name?: string };
 }
 
 export interface StructuralGrid {

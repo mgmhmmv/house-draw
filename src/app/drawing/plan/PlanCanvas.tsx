@@ -50,6 +50,7 @@ interface Props {
   onAddSketchStroke: (s: SketchStroke) => void;
   traceImageUrl: string | null;
   traceOpacity: number;
+  showReference?: boolean;
   svgRef: RefObject<SVGSVGElement | null>;
   /** A library item being placed: the next click on the plan places it. */
   placing?: { def: AssetDef; rotation: number } | null;
@@ -882,6 +883,19 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
     </>
   ) : (
     <>
+          {/* The sheet this floor was built from, lying exactly under it. */}
+          {p.showReference && !layout && model.levels[levelIndex]?.reference && (
+            <image
+              href={model.levels[levelIndex].reference!.src}
+              x={model.levels[levelIndex].reference!.x}
+              y={model.levels[levelIndex].reference!.y}
+              width={model.levels[levelIndex].reference!.w}
+              height={model.levels[levelIndex].reference!.h}
+              preserveAspectRatio="none"
+              opacity={p.traceOpacity}
+              style={{ pointerEvents: 'none', mixBlendMode: 'multiply' }}
+            />
+          )}
           {p.traceImageUrl && !layout && (
             <image
               href={p.traceImageUrl}

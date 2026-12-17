@@ -34,6 +34,8 @@ interface Props {
   onAddSketchStroke: (s: SketchStroke) => void;
   traceImageUrl: string | null;
   traceOpacity: number;
+  /** The drawing sheet a floor was built from, shown under the plan. */
+  showReference?: boolean;
   svgRef: RefObject<SVGSVGElement | null>;
   placing?: { def: AssetDef; rotation: number } | null;
   onPlaced?: (id: string, kind: SelectableElementKind) => void;
@@ -98,6 +100,7 @@ export function SheetView(p: Props) {
           onAddSketchStroke={p.onAddSketchStroke}
           traceImageUrl={p.traceImageUrl}
           traceOpacity={p.traceOpacity}
+          showReference={p.showReference}
           svgRef={p.svgRef}
           placing={p.placing}
           onPlaced={p.onPlaced}

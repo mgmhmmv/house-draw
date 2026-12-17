@@ -114,6 +114,7 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
   const [sketch, setSketch] = useState<SketchStroke[]>([]);
   const [trace, setTrace] = useState<string | null>(null);
   const [traceOpacity, setTraceOpacity] = useState(0.4);
+  const [showRef, setShowRef] = useState(true);
   const [panel, setPanel] = useState<Panel>('properties');
   const [panelOpen, setPanelOpen] = useState(true);
   /** The sheet menu on the left can fold down to an icon rail; remembered per browser. */
@@ -679,6 +680,7 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
         onAddSketchStroke={(s) => setSketch((xs) => [...xs, s])}
         traceImageUrl={trace}
         traceOpacity={traceOpacity}
+        showReference={showRef}
         svgRef={svgRef}
         select3d={{
           active: select3d,
@@ -814,6 +816,17 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
             onTrace={() => traceInput.current?.click()}
             isDesktop={isDesktop}
           />
+          {!(sketch.length > 0 || trace) && levels[safeLevel]?.reference && (
+            <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-line bg-surface/95 py-1 pl-3 pr-3 text-[13px] shadow-float backdrop-blur" title="The drawing sheet this floor was built from, under the plan (in Drawing view)">
+              <label className="flex cursor-pointer items-center gap-1.5 text-ink-2">
+                <input type="checkbox" checked={showRef} onChange={(e) => setShowRef(e.target.checked)} className="accent-[rgb(var(--accent))]" />
+                Original sheet
+              </label>
+              {showRef && (
+                <input type="range" min={0.1} max={0.9} step={0.05} value={traceOpacity} onChange={(e) => setTraceOpacity(Number(e.target.value))} className="w-24 accent-[rgb(var(--accent))]" aria-label="Sheet opacity" />
+              )}
+            </div>
+          )}
           {(sketch.length > 0 || trace) && (
             <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-line bg-surface/95 py-1 pl-4 pr-1 text-[13px] shadow-float backdrop-blur animate-fade-up">
               {sketch.length > 0 ? (
