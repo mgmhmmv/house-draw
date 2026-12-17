@@ -249,7 +249,12 @@ const uniqSorted = (vals: number[], tol = 0.04) => {
  * Exterior dimension strings on four sides: one chain through openings and wall junctions,
  * and one overall dimension outside it — the conventional pair on a general arrangement plan.
  */
-export function dimensionChains(level: FloorLevel, geo: PlanGeometry, plot?: { x: number; y: number; w: number; d: number } | null): DimChain[] {
+export function dimensionChains(
+  level: FloorLevel,
+  geo: PlanGeometry,
+  plot?: { x: number; y: number; w: number; d: number } | null,
+  over?: Partial<Record<DimChain['side'], { chain?: number; overall?: number }>>
+): DimChain[] {
   const { minX, minY, maxX, maxY } = geo.bounds;
   const tol = 0.75;
   const gap1 = 1.1;
@@ -272,7 +277,10 @@ export function dimensionChains(level: FloorLevel, geo: PlanGeometry, plot?: { x
     return [back + 0.55, back + 1.1];
   };
   for (const s of sides) {
-    const [g1, g2] = offsets(s.side);
+    const [d1, d2] = offsets(s.side);
+    // Where a string was dragged by hand, it stays there.
+    const g1 = over?.[s.side]?.chain ?? d1;
+    const g2 = over?.[s.side]?.overall ?? d2;
     const stops: number[] = [s.horizontal ? minX : minY, s.horizontal ? maxX : maxY];
     for (const f of geo.frames.values()) {
       const w = f.wall;

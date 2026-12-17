@@ -199,7 +199,11 @@ export type SelectableElementKind =
   | 'solar_array'
   | 'solar_panel'
   | 'boundary'
-  | 'gate';
+  | 'gate'
+  /** A section cut's marks on the plan (id: the section's id). */
+  | 'section'
+  /** An elevation mark on the plan (id: N, S, E or W). */
+  | 'elevation_mark';
 
 /** A PV module's datasheet figures (sizes in metres). Figures the datasheet doesn't give stay unset. */
 export interface PVModuleSpec {
@@ -659,6 +663,12 @@ export interface BuildingProject {
   levels: FloorLevel[];
   roof: RoofConfig;
   sections: SectionLine[];
+  /** Where the elevation marks sit on the plan, when moved from their default place. */
+  elevationMarks?: Partial<Record<'N' | 'S' | 'E' | 'W', Point2D>>;
+  /** Plan dimension strings dragged by hand: distance (m) from the building's face to each side's chain and overall line. */
+  dimOffsets?: Partial<Record<'top' | 'bottom' | 'left' | 'right', { chain?: number; overall?: number }>>;
+  /** Boundary lengths dragged by hand, per side of the plot outline (by corner index): distance (m) out from the property line. */
+  boundaryDimOffsets?: Record<number, number>;
   rates: BOQRateConfig;
   /** Contract BOQ: rates changed for this project (MVR, material and labour), and GST %. */
   contractRates?: Record<string, { material: number; labour: number }>;
@@ -776,8 +786,10 @@ export const BOUNDARY_FINISHES: Record<BoundaryFinish, { label: string; color: s
 };
 
 export interface SiteConfig {
-  /** Plot outline in plan metres (same axes as the building). */
+  /** Plot outline in plan metres (same axes as the building); with a shaped outline, its bounding box. */
   plot: { x: number; y: number; w: number; d: number };
+  /** A shaped plot outline drawn on the plan (corners in plan metres), when the site is not on the map. On the map, the outline lives in geo.plot. */
+  outline?: Point2D[];
   boundary: boolean;
   boundaryHeight: number;
   boundaryThickness: number;
@@ -811,8 +823,8 @@ export interface SiteGeo {
   zoom?: number;
   /** Plot corners, in order (drawn on the satellite view or found on OpenStreetMap). */
   plot?: LatLng[];
-  /** Where the outline came from: OpenStreetMap, drawn by hand, or estimated from roads and neighbouring buildings. */
-  plotSource?: 'osm' | 'drawn' | 'auto';
+  /** Where the outline came from: OpenStreetMap, drawn by hand, estimated from roads and neighbouring buildings, or typed in as a width and depth. */
+  plotSource?: 'osm' | 'drawn' | 'auto' | 'typed';
   /** Road centrelines; width in metres when tagged or entered. */
   roads: { id: string; pts: LatLng[]; width?: number; name?: string; kind?: string; source: 'osm' | 'drawn' }[];
   /** Building outlines nearby (OpenStreetMap). */
@@ -871,6 +883,7 @@ export function getSite(project: BuildingProject): SiteConfig {
     plotNumber: s.plotNumber,
     garbage: s.garbage,
     geo: s.geo,
+    outline: s.outline,
   };
 }
 

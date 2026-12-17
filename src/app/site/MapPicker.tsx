@@ -304,7 +304,7 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
       const next: SiteGeo = { ...geo, roads, buildings: r.buildings, coast: r.coast.length ? r.coast : geo.coast, island: isl?.island ?? geo.island, osm: true };
       // A plot: kept if drawn, else the mapped one, else one of the drawing's size placed against the nearest road.
       let placed: string | null = null;
-      if (!(geo.plot && geo.plotSource === 'drawn')) {
+      if (!(geo.plot && (geo.plotSource === 'drawn' || geo.plotSource === 'typed'))) {
         if (r.plot) Object.assign(next, { plot: r.plot, plotSource: 'osm' as const });
         else {
           const a = estimatePlot(next, site.plot.w, site.plot.d);

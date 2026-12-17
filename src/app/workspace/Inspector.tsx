@@ -1,4 +1,4 @@
-import { solveDoors } from '../../engine/doors';
+import { roomAtPoint, solveDoors } from '../../engine/doors';
 import { moduleLabel, moduleOf, pvString } from '../../model/pvModule';
 import { useState, type ReactNode } from 'react';
 import { ASSETS, assetFor, CATEGORIES } from '../drawing/assets/catalog';
@@ -36,7 +36,10 @@ import {
   type GateKind,
   BOUNDARY_FINISHES,
   type BoundaryFinish,
+  type PlotSide,
+  type SiteConfig,
 } from '../../model/types';
+import { setPlotRect } from '../../model/siteGeo';
 import { offsetBasis } from '../../engine/solarMove';
 import { computeTotalFloorArea, polygonArea, uid, wallLength } from '../../engine/geometry';
 import { mepAsset } from '../drawing/assets/render';
@@ -318,6 +321,30 @@ export function Inspector({ model, levelIndex, selection, onCommit, onDelete, on
           </Section>
           {o.kind === 'door' && (o.style === 'single' || o.style === 'double') && (
             <Section title="Handing">
+              {(() => {
+                // The rooms either side of the door, by the wall's own normal (+1 side first).
+                const w = level.walls.find((x) => x.id === o.wallId);
+                if (!w) return null;
+                const L = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) || 1;
+                const d = { x: (w.end.x - w.start.x) / L, y: (w.end.y - w.start.y) / L };
+                const c = { x: w.start.x + d.x * o.offset * L, y: w.start.y + d.y * o.offset * L };
+                const t = w.thickness / 2 + 0.2;
+                const name = (sg: number) => roomAtPoint(level, { x: c.x - d.y * sg * t, y: c.y + d.x * sg * t })?.name ?? 'Outside';
+                const a = name(1);
+                const b = name(-1);
+                return (
+                  <Row label="Opens into">
+                    <Choice
+                      value={String(o.swingDirection >= 0 ? 1 : -1)}
+                      options={[
+                        { value: '1', label: a === b ? `${a} (this side)` : a },
+                        { value: '-1', label: a === b ? `${b} (other side)` : b },
+                      ]}
+                      onChange={(v) => set((x) => ((x.swingDirection = Number(v) as 1 | -1), (x.swingLocked = true)))}
+                    />
+                  </Row>
+                );
+              })()}
               {o.style === 'single' && (
                 <Row label="Hung on">
                   <Choice
@@ -348,6 +375,19 @@ export function Inspector({ model, levelIndex, selection, onCommit, onDelete, on
                   }}
                 />
               </Row>
+              <button
+                onClick={() =>
+                  edit((m) => {
+                    const l = lvl(m);
+                    const i = m.levels.indexOf(l);
+                    for (const x of l.openings) delete x.swingLocked;
+                    l.openings = solveDoors(l, i > 0 ? m.levels[i - 1] : null).openings;
+                  })
+                }
+                className="mx-5 mb-3 mt-1 rounded-ctl border border-line px-3 py-1.5 text-[12px] text-ink-2 hover:border-line-strong hover:text-ink"
+              >
+                Re-hang every door on this floor by the standards
+              </button>
             </Section>
           )}
           <Section title="Finish">
@@ -671,13 +711,7 @@ function BuildingPanel({ model, edit, focusSolar }: { model: BuildingProject; ed
           </Button>
         </Row>
         <MapPicker open={mapOpen} onClose={() => setMapOpen(false)} site={site} location={model.meta.location || ''} onApply={(s) => edit((m) => (m.site = s))} />
-        <Row label="Plot" wide>
-          <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
-            <Num value={Number(site.plot.w.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => edit((m) => (m.site = { ...site, plot: { ...site.plot, w: v } }))} />
-            <span className="text-ink-3">×</span>
-            <Num value={Number(site.plot.d.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => edit((m) => (m.site = { ...site, plot: { ...site.plot, d: v } }))} />
-          </div>
-        </Row>
+        <PlotFields model={model} site={site} setSite={(s) => edit((m) => (m.site = s))} />
         <Row label="Boundary wall">
           <Toggle
             label="Boundary wall"
@@ -870,13 +904,7 @@ function SiteSelection({
           <Row label="Thickness">
             <Num value={site.boundaryThickness} unit="m" step={0.025} min={0.1} max={0.4} onChange={(v) => setSite({ boundaryThickness: v })} />
           </Row>
-          <Row label="Plot" wide>
-            <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
-              <Num value={Number(site.plot.w.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => setSite({ plot: { ...site.plot, w: v } })} />
-              <span className="text-ink-3">×</span>
-              <Num value={Number(site.plot.d.toFixed(2))} unit="m" step={0.5} min={4} max={200} onChange={(v) => setSite({ plot: { ...site.plot, d: v } })} />
-            </div>
-          </Row>
+          <PlotFields model={model} site={site} setSite={(s) => edit((m) => (m.site = s))} />
           <p className="px-4 pb-2 text-2xs text-ink-3">{BOUNDARY_FINISHES[site.boundaryFinish].spec}.</p>
           <div className="flex justify-between px-4 pb-3">
             {site.gates[0] ? (
@@ -1184,6 +1212,85 @@ function SolarSelection({
           </>
         )}
       </Section>
+    </>
+  );
+}
+
+/** The ground floor's outer faces, plan metres. */
+function footprintBox(model: BuildingProject) {
+  const g0 = model.levels[0];
+  const ext = g0?.walls.filter((w) => w.isExterior) ?? [];
+  const walls = ext.length ? ext : g0?.walls ?? [];
+  if (!walls.length) return null;
+  const xs = walls.flatMap((w) => [w.start.x - w.thickness / 2, w.end.x - w.thickness / 2, w.start.x + w.thickness / 2, w.end.x + w.thickness / 2]);
+  const ys = walls.flatMap((w) => [w.start.y - w.thickness / 2, w.end.y - w.thickness / 2, w.start.y + w.thickness / 2, w.end.y + w.thickness / 2]);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+
+/** Facing the house from the road: which plan side is back, left and right. */
+const FACING: Record<PlotSide, { back: PlotSide; left: PlotSide; right: PlotSide }> = {
+  S: { back: 'N', left: 'W', right: 'E' },
+  N: { back: 'S', left: 'E', right: 'W' },
+  E: { back: 'W', left: 'S', right: 'N' },
+  W: { back: 'E', left: 'N', right: 'S' },
+};
+
+/**
+ * Plot size and the clear distance from the house to each boundary. Typing a size or a
+ * distance moves the boundary; on a located site the map outline is redrawn to match.
+ */
+function PlotFields({ model, site, setSite }: { model: BuildingProject; site: SiteConfig; setSite: (s: SiteConfig) => void }) {
+  const fp = footprintBox(model);
+  const P = site.plot;
+  const front: PlotSide = site.gates[0]?.side ?? site.roads?.[0]?.side ?? 'S';
+  const f = FACING[front];
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const put = (p: SiteConfig['plot']) => setSite(setPlotRect(site, { x: r2(p.x), y: r2(p.y), w: r2(p.w), d: r2(p.d) }));
+  const setW = (w: number) => put({ ...P, w, x: front === 'E' ? P.x + P.w - w : front === 'W' ? P.x : P.x + (P.w - w) / 2 });
+  const setD = (d: number) => put({ ...P, d, y: front === 'S' ? P.y + P.d - d : front === 'N' ? P.y : P.y + (P.d - d) / 2 });
+  const gap = (s: PlotSide) => (!fp ? 0 : s === 'N' ? fp.y0 - P.y : s === 'S' ? P.y + P.d - fp.y1 : s === 'W' ? fp.x0 - P.x : P.x + P.w - fp.x1);
+  const setGap = (s: PlotSide, v: number) => {
+    if (!fp) return;
+    if (s === 'N') put({ ...P, y: fp.y0 - v, d: P.y + P.d - (fp.y0 - v) });
+    else if (s === 'S') put({ ...P, d: fp.y1 + v - P.y });
+    else if (s === 'W') put({ ...P, x: fp.x0 - v, w: P.x + P.w - (fp.x0 - v) });
+    else put({ ...P, w: fp.x1 + v - P.x });
+  };
+  // A shaped outline (traced on the map or edited on the plan): typing a size squares it.
+  const outline = siteLayout(model).outline;
+  const irregular = !(outline.length === 4 && outline.every((q, i) => {
+    const r = outline[(i + 1) % 4];
+    return Math.abs(q.x - r.x) < 0.01 || Math.abs(q.y - r.y) < 0.01;
+  }));
+  const sides: [string, PlotSide][] = [
+    ['Front (road)', front],
+    ['Back', f.back],
+    ['Left', f.left],
+    ['Right', f.right],
+  ];
+  return (
+    <>
+      <Row label="Plot" wide>
+        <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
+          <Num value={Number(P.w.toFixed(2))} unit="m" step={0.1} min={4} max={200} onChange={setW} />
+          <span className="text-ink-3">×</span>
+          <Num value={Number(P.d.toFixed(2))} unit="m" step={0.1} min={4} max={200} onChange={setD} />
+        </div>
+      </Row>
+      <p className="-mt-1 text-right text-2xs text-ink-3">
+        {(P.w * P.d).toFixed(1)} m² · {Math.round(P.w * P.d * 10.7639).toLocaleString()} sq ft
+      </p>
+      {fp && (
+        <>
+          <div className="pt-1 text-2xs font-medium uppercase tracking-wide text-ink-3">House to boundary</div>
+          {sides.map(([label, s]) => (
+            <Row key={s} label={label}>
+              <Num value={Number(gap(s).toFixed(2))} unit="m" step={0.1} min={0} max={100} onChange={(v) => setGap(s, v)} />
+            </Row>
+          ))}
+        </>
+      )}
+      {irregular && <p className="text-2xs leading-relaxed text-ink-3">The plot has a shaped outline. Typing a size or distance squares it to a rectangle; to keep its shape, select the boundary wall on the plan and drag its corners instead.</p>}
     </>
   );
 }

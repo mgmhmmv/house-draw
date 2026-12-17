@@ -76,6 +76,8 @@ export function polygonArea(p: XY[]): number {
 /** The plan frame for a site on the map: map points to plan metres. */
 export interface GeoFrame {
   toPlan: (p: LatLng) => XY;
+  /** Plan metres back to the map. */
+  toGeo: (q: XY) => LatLng;
   northDeg: number;
 }
 export function geoFrame(site: Pick<SiteConfig, 'plot' | 'geo'>): GeoFrame | null {
@@ -100,7 +102,41 @@ export function geoFrame(site: Pick<SiteConfig, 'plot' | 'geo'>): GeoFrame | nul
       const q = toUV(p);
       return { x: P.x + (q.x - u0), y: P.y + (v1 - q.y) };
     },
+    toGeo: (q) => fromEnu(o, rot({ x: q.x - P.x + u0, y: v1 - (q.y - P.y) }, -a)),
   };
+}
+
+/**
+ * Set the plot to a rectangle in plan metres. When the plot is on the map its outline is
+ * redrawn to match, so the drawings, the 3D model and the map all follow the typed size.
+ */
+export function setPlotRect(site: SiteConfig, plot: SiteConfig['plot']): SiteConfig {
+  const fr = geoFrame(site);
+  if (!fr || !site.geo?.plot || site.geo.plot.length < 3) return { ...site, plot, outline: undefined };
+  const { x, y, w, d } = plot;
+  const corners = [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + d },
+    { x, y: y + d },
+  ].map(fr.toGeo);
+  return { ...site, plot, outline: undefined, geo: { ...site.geo, plot: corners, plotSource: 'typed' } };
+}
+
+/**
+ * Set the plot to a shaped outline (corners in plan metres), as edited on the plan. The plot
+ * box becomes its extents; on the map the surveyed outline is redrawn to match, otherwise the
+ * corners are kept with the site.
+ */
+export function setOutline(site: SiteConfig, pts: XY[]): SiteConfig {
+  const r2 = (n: number) => Math.round(n * 1000) / 1000;
+  const q = pts.map((p) => ({ x: r2(p.x), y: r2(p.y) }));
+  const xs = q.map((p) => p.x);
+  const ys = q.map((p) => p.y);
+  const plot = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), d: Math.max(...ys) - Math.min(...ys) };
+  const fr = geoFrame(site);
+  if (!fr || !site.geo) return { ...site, plot, outline: q, roundedCorner: undefined };
+  return { ...site, plot, outline: undefined, roundedCorner: undefined, geo: { ...site.geo, plot: q.map(fr.toGeo), plotSource: 'typed' } };
 }
 
 /**

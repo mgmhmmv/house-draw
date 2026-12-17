@@ -130,6 +130,7 @@ export function siteFacts(model: BuildingProject): SiteFacts {
   const emptyN = neighbours.filter((n) => n.storeys === 0);
   if (emptyN.length) assumptions.push(`No building is mapped on the ${sidesTxt(emptyN)} (OpenStreetMap); confirm on site.`);
   if (s.geo?.plot && s.geo.plotSource === 'auto') assumptions.push('Plot outline estimated from the roads and neighbouring buildings on the map; confirm against the land registry plan.');
+  else if (s.geo?.plot && s.geo.plotSource === 'typed') assumptions.push('Plot outline as entered in the app; its position on the map is approximate. Confirm against the land registry plan.');
   else if (s.geo && s.geo.plotSource !== 'osm' && s.geo.plot) assumptions.push('Plot outline traced on the satellite image; confirm against the land registry plan.');
   if (!s.plotNumber) assumptions.push(s.geo ? 'Plot number to be confirmed from the land registry plan.' : 'Plot number and the plot’s position in its block to be confirmed from the land registry plan; the location plan is schematic.');
 
@@ -322,7 +323,7 @@ function mappedLocationPage(model: BuildingProject, f: SiteFacts): DrawnPage | n
   if (coast.length) p.push(keyPlan(coast, roads.map((r) => r.pl), outline, { x0: c.x - hw, x1: c.x + hw, y0: c.y - hh, y1: c.y + hh }, A.x + W - 2, A.y + 2, Math.min(56, W * 0.3), Math.min(56, H * 0.38), f.location));
   const ml = [...new Set(g.buildings.map((b) => b.src).filter((x) => x === 'google' || x === 'microsoft'))];
   const credit = `Roads${coast.length ? ', shoreline' : ''} and buildings: © OpenStreetMap contributors${ml.includes('google') ? '; Google Open Buildings (CC BY 4.0)' : ''}${ml.includes('microsoft') ? '; Microsoft Building Footprints (ODbL)' : ''}${ml.length ? ', via Overture Maps' : ''}`;
-  const plotFrom = g.plotSource === 'auto' ? 'plot estimated from the roads and neighbouring buildings' : g.plotSource === 'osm' ? 'plot from OpenStreetMap' : 'plot from the satellite image';
+  const plotFrom = g.plotSource === 'auto' ? 'plot estimated from the roads and neighbouring buildings' : g.plotSource === 'osm' ? 'plot from OpenStreetMap' : g.plotSource === 'typed' ? 'plot outline as entered' : 'plot from the satellite image';
   p.push(T(A.x, A.y + A.h - 1, `${credit}. ${plotFrom[0].toUpperCase()}${plotFrom.slice(1)}, ${f.location || 'island to be stated'}. Verify against the land registry plan.`, 1.75, { c: INK2 }));
   p.push(
     notesColumn(

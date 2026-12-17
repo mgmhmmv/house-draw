@@ -42,7 +42,7 @@ export interface SiteLayout {
 
 const ASSET: Record<GateKind, string> = { sliding: 'gate_sliding', swing_double: 'gate_swing_double', timber: 'gate_timber', pedestrian: 'gate_pedestrian' };
 /** Gate library items are drawn wider than their clear opening (piers): extra per item. */
-const PIERS: Record<GateKind, number> = { sliding: 0.6, swing_double: 0.8, timber: 0.7, pedestrian: 0.6 };
+export const PIERS: Record<GateKind, number> = { sliding: 0.6, swing_double: 0.8, timber: 0.7, pedestrian: 0.6 };
 
 /** The surveyed plot outline in plan metres (clockwise on the plan), when the site is on the map. */
 export function plotOutline(s: Pick<SiteConfig, 'plot' | 'geo'>): P[] | null {
@@ -59,9 +59,20 @@ export function plotOutline(s: Pick<SiteConfig, 'plot' | 'geo'>): P[] | null {
   return a >= 0 ? pts : pts.reverse();
 }
 
+/** Corners clockwise on the plan (y points down). */
+function clockwise(pts: P[]): P[] {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % pts.length];
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a >= 0 ? pts : [...pts].reverse();
+}
+
 export function siteLayout(model: BuildingProject): SiteLayout {
   const s = getSite(model);
-  const poly = !s.roundedCorner?.radius ? plotOutline(s) : null;
+  const poly = !s.roundedCorner?.radius ? (s.outline && s.outline.length >= 3 ? clockwise(s.outline) : plotOutline(s)) : null;
   if (poly) return polygonLayout(s, poly);
   const { x, y, w, d } = s.plot;
   const sides: Record<PlotSide, { a: P; b: P; out: P; rot: number }> = {

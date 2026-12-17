@@ -512,13 +512,15 @@ export function SewagePlan({ layout, k, site }: { layout: SewerLayout; k: number
 
 /* ── Site: plot line, boundary wall, gates, entrance canopy, meter ─── */
 
-export function SitePlan({ model, k, meter = true }: { model: BuildingProject; k: number; meter?: boolean }) {
+export function SitePlan({ model, k, meter = true, lenOff }: { model: BuildingProject; k: number; meter?: boolean; lenOff?: (mid: P, out: P) => number }) {
   const sl = useMemo(() => siteLayout(model), [model]);
   const fs = (size: number, px: number) => Math.max(size, px / k);
   const t = sl.thickness;
   const p = sl.plot;
   const hasSite = !!model.site;
   if (!hasSite) return null;
+  const cx = sl.outline.reduce((a, q) => a + q.x, 0) / (sl.outline.length || 1);
+  const cy = sl.outline.reduce((a, q) => a + q.y, 0) / (sl.outline.length || 1);
   return (
     <g pointerEvents="none">
       {/* Plot boundary (property line) */}
@@ -534,20 +536,30 @@ export function SitePlan({ model, k, meter = true }: { model: BuildingProject; k
           };
           return <polygon key={i} data-kind="boundary" data-id="boundary" pointerEvents="all" points={pts([r.a, r.b, inn(r.b), inn(r.a)])} fill="#8A857D" stroke="#8A857D" strokeWidth={WEIGHT.light} vectorEffect={NS} />;
         }
-        const horiz = Math.abs(r.a.y - r.b.y) < 1e-6;
-        const inward = r.side === 'N' ? 1 : r.side === 'S' ? -1 : r.side === 'W' ? 1 : -1;
-        const x = horiz ? Math.min(r.a.x, r.b.x) : r.a.x + (inward > 0 ? 0 : -t);
-        const y = horiz ? r.a.y + (inward > 0 ? 0 : -t) : Math.min(r.a.y, r.b.y);
+        // Any direction: the wall's thickness measured in from the property line, away from the street.
+        const L = Math.hypot(r.b.x - r.a.x, r.b.y - r.a.y) || 1;
+        let nx = -(r.b.y - r.a.y) / L;
+        let ny = (r.b.x - r.a.x) / L;
+        const mx = (r.a.x + r.b.x) / 2;
+        const my = (r.a.y + r.b.y) / 2;
+        if ((cx - mx) * nx + (cy - my) * ny < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        const inn = (q: P) => ({ x: q.x + nx * t, y: q.y + ny * t });
         return (
-          <rect
+          <polygon
             key={i}
             data-kind="boundary"
             data-id="boundary"
+            data-side={r.side}
+            data-ax={r.a.x}
+            data-ay={r.a.y}
+            data-bx={r.b.x}
+            data-by={r.b.y}
             pointerEvents="all"
-            x={x}
-            y={y}
-            width={horiz ? Math.abs(r.b.x - r.a.x) : t}
-            height={horiz ? t : Math.abs(r.b.y - r.a.y)}
+            points={pts([r.a, r.b, inn(r.b), inn(r.a)])}
+            style={{ cursor: Math.abs(nx) < Math.abs(ny) ? 'ns-resize' : 'ew-resize' }}
             fill="#8A857D"
             stroke={INK}
             strokeWidth={WEIGHT.medium}
@@ -576,7 +588,7 @@ export function SitePlan({ model, k, meter = true }: { model: BuildingProject; k
         return (
           <g key={i}>
             {/* Click target for the whole entrance */}
-            <rect data-kind="gate" data-id={`gate:${g.gate.id}`} pointerEvents="all" x={hx - Math.abs(g.out.x) * 0.4} y={hy - Math.abs(g.out.y) * 0.4} width={Math.abs(bx.x - ax.x) + 0.2 + Math.abs(g.out.x) * 0.8} height={Math.abs(bx.y - ax.y) + 0.2 + Math.abs(g.out.y) * 0.8} fill="transparent" />
+            <rect data-kind="gate" data-id={`gate:${g.gate.id}`} pointerEvents="all" style={{ cursor: 'move' }} x={hx - Math.abs(g.out.x) * 0.4} y={hy - Math.abs(g.out.y) * 0.4} width={Math.abs(bx.x - ax.x) + 0.2 + Math.abs(g.out.x) * 0.8} height={Math.abs(bx.y - ax.y) + 0.2 + Math.abs(g.out.y) * 0.8} fill="transparent" />
             {main && (
               <g transform={`translate(${g.main.center.x + inset.x} ${g.main.center.y + inset.y}) rotate(${g.rot})`}>
                 <PlanPrims prims={assetPlan(main, g.main.width, 0.3)} ink={INK} width={WEIGHT.light} />
@@ -614,6 +626,43 @@ export function SitePlan({ model, k, meter = true }: { model: BuildingProject; k
           </text>
         </g>
       )}
+      {/* Boundary lengths: each straight side of the property line, outside it and along it, in mm over [ft-in]. */}
+      {sl.outline.map((a, i) => {
+        const b = sl.outline[(i + 1) % sl.outline.length];
+        const L = Math.hypot(b.x - a.x, b.y - a.y);
+        if (L < 0.6) return null;
+        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        let n = { x: -(b.y - a.y) / L, y: (b.x - a.x) / L };
+        if ((m.x - cx) * n.x + (m.y - cy) * n.y < 0) n = { x: -n.x, y: -n.y };
+        // Upright text: angle of the side, turned so it never reads upside down.
+        let ang = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+        if (ang > 90) ang -= 180;
+        if (ang <= -90) ang += 180;
+        const size = fs(0.15, 9);
+        // Out from the property line: where dragged, else clear of the dimension strings on that side.
+        const off = model.boundaryDimOffsets?.[i] ?? lenOff?.(m, n) ?? 0.32;
+        const q = { x: m.x + n.x * off, y: m.y + n.y * off };
+        // Text baseline on the outer side: the mm on the line nearer the boundary, feet beyond it.
+        const up = { x: Math.sin((ang * Math.PI) / 180), y: -Math.cos((ang * Math.PI) / 180) };
+        const outward = up.x * n.x + up.y * n.y > 0 ? 1 : -1;
+        const near = { x: q.x - up.x * outward * size * 0.1, y: q.y - up.y * outward * size * 0.1 };
+        const far = { x: q.x + up.x * outward * size * 1.15, y: q.y + up.y * outward * size * 1.15 };
+        const hw = Math.min(L * 0.3, fmtMM(L).length * size * 0.4);
+        const d = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+        const hm = { x: q.x + up.x * outward * size * 0.5, y: q.y + up.y * outward * size * 0.5 };
+        return (
+          <g key={`len${i}`} fill={INK_2} textAnchor="middle" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {/* Grab line: drag the lengths in or out from the property line. */}
+            <line data-dim={`boundary:${i}`} x1={hm.x - d.x * hw} y1={hm.y - d.y * hw} x2={hm.x + d.x * hw} y2={hm.y + d.y * hw} stroke="transparent" strokeWidth={22} vectorEffect={NS} pointerEvents="stroke" style={{ cursor: Math.abs(n.y) > Math.abs(n.x) ? 'ns-resize' : 'ew-resize' }} />
+            <text x={near.x} y={near.y + size * 0.35} fontSize={size} transform={`rotate(${ang} ${near.x} ${near.y})`}>
+              {fmtMM(L)}
+            </text>
+            <text x={far.x} y={far.y + size * 0.35} fontSize={size * 0.85} transform={`rotate(${ang} ${far.x} ${far.y})`}>
+              {fmtFtIn(L)}
+            </text>
+          </g>
+        );
+      })}
       {/* Street name side */}
       {sl.gates[0] && (
         <text

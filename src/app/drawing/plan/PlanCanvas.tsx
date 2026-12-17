@@ -7,13 +7,15 @@ import type {
   FloorLevel,
   FurnitureItem,
   MEPNode,
+  PlotSide,
   Point2D,
   SelectableElementKind,
   SketchStroke,
 } from '../../../model/types';
 import { uid } from '../../../engine/geometry';
 import { arrangePanels, badPanels, movePanels, snapPanel } from '../../../engine/solarMove';
-import { getSolarConfig } from '../../../model/types';
+import { getSite, getSolarConfig } from '../../../model/types';
+import { setOutline } from '../../../model/siteGeo';
 import { cx, toast } from '../../ui';
 import { ACCENT, INK, INK_2, INK_3, LINE, MEP_COLOR, PAPER, ROOM_TINT, TEXT, WEIGHT } from '../style';
 import { useViewport } from '../useViewport';
@@ -24,10 +26,10 @@ import { assetFor, type AssetDef } from '../assets/catalog';
 import { assetPlan, isOverhead, mepAsset, mepSize, WALL_SIDE_ROT } from '../assets/render';
 import { PlanPrims } from '../assets/PlanSymbol';
 import { ServicesPlan } from './servicesPlan';
-import { doorKeepClear } from '../../../engine/doors';
+import { doorKeepClear, solveDoors } from '../../../engine/doors';
 import { stairGeometry } from '../../../engine/stairs';
 import { structuralDesign } from '../../../engine/structure';
-import { siteLayout } from '../model3d/site';
+import { PIERS, siteLayout } from '../model3d/site';
 import { buildFrame } from '../model3d/faces';
 import { defaultSections } from '../model3d/project';
 import { buildPlanGeometry, dimensionChains, fmtFtIn, fmtMM, nearestWall, openingSymbol, placeRoomTag, roomTag, wallFrame, along, type Vec } from './kernel';
@@ -106,9 +108,12 @@ const snapAngle = (deg: number, free: boolean) => {
 /* Drag state while a pointer is down. The model is edited as a draft and committed on release. */
 type Drag =
   | { kind: 'pan'; x: number; y: number }
-  | { kind: 'move'; target: SelectableElementKind; id: string; start: Vec; base: BuildingProject; moved: boolean }
+  | { kind: 'move'; target: SelectableElementKind; id: string; start: Vec; base: BuildingProject; moved: boolean; side?: PlotSide; run?: [Vec, Vec] }
   | { kind: 'rotate'; target: 'furniture' | 'mep_node'; id: string; center: Vec; base: BuildingProject; angle: number }
   | { kind: 'panel'; target: number | 'array'; index: number; start: Vec; base: BuildingProject; next: BuildingProject | null }
+  | { kind: 'gate_handle'; id: string; which: 'a' | 'b' | 'c'; base: BuildingProject; moved: boolean }
+  | { kind: 'boundary_pt'; index: number; insert: boolean; base: BuildingProject; moved: boolean }
+  | { kind: 'dim'; key: string; base: BuildingProject; moved: boolean }
   | { kind: 'room_rect'; start: Vec }
   | { kind: 'sketch'; points: Vec[] };
 
@@ -128,53 +133,7 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
 
   const geo = useMemo(() => buildPlanGeometry(level), [level]);
   const ghostGeo = useMemo(() => (below ? buildPlanGeometry(below) : null), [below]);
-  const tags = useMemo(() => {
-    const blocks: { x0: number; y0: number; x1: number; y1: number }[] = [];
-    for (const f of level.furniture) {
-      const q = Math.abs(Math.round((f.rotation ?? 0) / 90)) % 2 === 1;
-      const w = (q ? f.depth : f.width) / 2;
-      const d = (q ? f.width : f.depth) / 2;
-      blocks.push({ x0: f.position.x - w, x1: f.position.x + w, y0: f.position.y - d, y1: f.position.y + d });
-    }
-    for (const st of [...level.stairs, ...(levelIndex > 0 ? model.levels[levelIndex - 1].stairs : [])]) {
-      const g = stairGeometry(st);
-      blocks.push({ x0: g.x0, x1: g.x1, y0: g.y0, y1: g.y1 });
-    }
-    for (const q of doorKeepClear(level)) blocks.push({ x0: q.x - 0.08, x1: q.x + 0.08, y0: q.y - 0.08, y1: q.y + 0.08 });
-    return level.rooms.map((r) => {
-      const t = roomTag(r);
-      const sc = Math.min(1, Math.max(0.65, t.room_w / 2.6));
-      const size = clearSize(r, level.walls);
-      return { ...t, size, at: placeRoomTag(t, blocks, Math.max(r.name.length * TEXT.roomName * sc * 0.62, 0.8) + 0.08, TEXT.roomName * sc + TEXT.roomArea * sc * (size ? 2.9 : 1.6)) };
-    });
-  }, [level, levelIndex, model.levels]);
-  const chains = useMemo(() => (mode === 'plan' ? dimensionChains(level, geo, model.site ? siteLayout(model).plot : null) : []), [mode, level, geo, model]);
-  // Room names on the services plan: quiet, and where no fitting stands.
-  const serviceNames = useMemo(() => {
-    if (mode !== 'mep') return [];
-    const busy = level.mepNodes.filter((n) => n.kind !== 'solar_pv').map((n) => n.position);
-    return tags.map((t) => {
-      const size = Math.min(0.24, (t.room_w * 0.9) / Math.max(4, t.room.name.length * 0.6));
-      const xs = t.room.polygon.map((p) => p.x);
-      const ys = t.room.polygon.map((p) => p.y);
-      const cx2 = (Math.min(...xs) + Math.max(...xs)) / 2;
-      const h = Math.max(...ys) - Math.min(...ys);
-      const half = t.room.name.length * size * 0.3;
-      const w = Math.max(...xs) - Math.min(...xs);
-      const lights = level.mepNodes.filter((n) => n.kind === 'light_ceiling').map((n) => n.position);
-      let best = { x: cx2, y: (Math.min(...ys) + Math.max(...ys)) / 2, s: Infinity };
-      for (const f of [0.68, 0.32, 0.78, 0.22, 0.5])
-        for (const g of [0, -0.12, 0.12, -0.24, 0.24]) {
-          const x = cx2 + g * w;
-          const y = Math.min(...ys) + h * f;
-          if (x - half < Math.min(...xs) + 0.1 || x + half > Math.max(...xs) - 0.1) continue;
-          const near = (b: { x: number; y: number }, m: number) => Math.abs(b.x - x) < half + m && Math.abs(b.y + 0 - (y - size * 0.3)) < size * 0.6 + m;
-          const s = busy.filter((b) => near(b, 0.3)).length * 3 + lights.filter((b) => near(b, 0.25)).length * 3 + Math.abs(g) + Math.abs(f - 0.6) * 0.5;
-          if (s < best.s) best = { x, y, s };
-        }
-      return { text: t.room.name, x: best.x, y: best.y, size };
-    });
-  }, [mode, level, tags]);
+  const chains = useMemo(() => (mode === 'plan' ? dimensionChains(level, geo, model.site ? siteLayout(model).plot : null, model.dimOffsets) : []), [mode, level, geo, model]);
   const overBeams = useMemo(() => (mode === 'structure' ? (structuralDesign(model).beams[levelIndex] ?? []) : []), [mode, model, levelIndex]);
   const symbols = useMemo(
     () => level.openings.flatMap((o) => (geo.frames.get(o.wallId) ? [openingSymbol(geo.frames.get(o.wallId)!, o)] : [])),
@@ -222,6 +181,97 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
   // Text and symbol sizes: real paper sizes when printing or on paper, kept readable on screen otherwise.
   const print = usePrintMode();
   const kText = print || layout ? 1e6 : k;
+  // Boundary lengths sit just outside the property line, or past the dimension strings where those
+  // run outside it on that side (they never share a line).
+  const boundaryLenOff = useCallback(
+    (m: Vec, n: Vec) => {
+      if (Math.abs(n.x) > 0.95 || Math.abs(n.y) > 0.95) {
+        const side = Math.abs(n.y) > Math.abs(n.x) ? (n.y < 0 ? 'top' : 'bottom') : n.x < 0 ? 'left' : 'right';
+        const c = chains.find((x) => x.side === side);
+        if (c) {
+          const lineAt = side === 'top' || side === 'bottom' ? m.y : m.x;
+          const sgn = side === 'top' || side === 'left' ? -1 : 1;
+          const beyond = Math.max((c.at - lineAt) * sgn, (c.overallAt - lineAt) * sgn);
+          if (beyond > -0.35) return beyond + 0.6;
+        }
+      }
+      return 0.32;
+    },
+    [chains]
+  );
+  // What is already written on the plan (door and window marks, stair notes, extract fans), so
+  // room names, ventilation notes and power marks are placed clear of it and of each other.
+  const fixedMarks = useMemo(() => {
+    const out: Box[] = [];
+    for (const sym of symbols) {
+      const f = geo.frames.get(sym.opening.wallId);
+      if (!f || !sym.opening.label) continue;
+      const at = openingTagAt(sym, f, level.rooms);
+      out.push({ x0: at.x - 0.22, x1: at.x + 0.22, y0: at.y - 0.18, y1: at.y + 0.18 });
+    }
+    for (const st of level.stairs) out.push(stairLabel(st, level.floorToFloorHeight).box);
+    for (const n of level.mepNodes.filter((x) => x.label === 'EF')) out.push({ x0: n.position.x - 0.16, x1: n.position.x + 0.16, y0: n.position.y - 0.16, y1: n.position.y + 0.16 });
+    return out;
+  }, [symbols, geo, level]);
+  const vents = useMemo(() => (mode === 'plan' ? ventLayout(level, fixedMarks) : []), [mode, level, fixedMarks]);
+  const ventMarks = useMemo(() => vents.flatMap((v) => [...v.duct, ...(v.label ? [v.label.box] : [])]), [vents]);
+  // Screen text never goes below a readable size, so names are placed at the size they are drawn;
+  // the zoom is rounded so placement settles rather than following every frame.
+  const kq = kText >= 1e5 ? 1e6 : Math.pow(1.25, Math.round(Math.log(kText) / Math.log(1.25)));
+  const tags = useMemo(() => {
+    const blocks: { x0: number; y0: number; x1: number; y1: number }[] = [...fixedMarks, ...ventMarks];
+    for (const f of level.furniture) {
+      const q = Math.abs(Math.round((f.rotation ?? 0) / 90)) % 2 === 1;
+      const w = (q ? f.depth : f.width) / 2;
+      const d = (q ? f.width : f.depth) / 2;
+      blocks.push({ x0: f.position.x - w, x1: f.position.x + w, y0: f.position.y - d, y1: f.position.y + d });
+    }
+    for (const st of [...level.stairs, ...(levelIndex > 0 ? model.levels[levelIndex - 1].stairs : [])]) {
+      const g = stairGeometry(st);
+      blocks.push({ x0: g.x0, x1: g.x1, y0: g.y0, y1: g.y1 });
+    }
+    for (const q of doorKeepClear(level)) blocks.push({ x0: q.x - 0.08, x1: q.x + 0.08, y0: q.y - 0.08, y1: q.y + 0.08 });
+    return level.rooms.map((r) => {
+      const t = roomTag(r);
+      const sc = Math.min(1, Math.max(0.65, t.room_w / 2.6));
+      const size = clearSize(r, level.walls);
+      const nameSize = Math.max(TEXT.roomName * sc, 11 / kq);
+      const areaSize = Math.max(TEXT.roomArea * sc, 9.5 / kq);
+      const sizeText = size ? `${fmtMM(size.w)} × ${fmtMM(size.d)}` : '';
+      const w = Math.max(r.name.length * nameSize * 0.62, sizeText.length * areaSize * 0.56, 0.8) + 0.08;
+      // The tag's text runs from a name's cap height above `at` to the size line below it.
+      const top = nameSize * 0.95;
+      const bottom = areaSize * (size ? 2.75 : 1.5);
+      const c = placeRoomTag({ ...t, at: { x: t.at.x, y: t.at.y + (bottom - top) / 2 } }, blocks, w, top + bottom);
+      return { ...t, size, at: { x: c.x, y: c.y - (bottom - top) / 2 } };
+    });
+  }, [level, levelIndex, model.levels, fixedMarks, ventMarks, kq]);
+  // Room names on the services plan: quiet, and where no fitting stands.
+  const serviceNames = useMemo(() => {
+    if (mode !== 'mep') return [];
+    const busy = level.mepNodes.filter((n) => n.kind !== 'solar_pv').map((n) => n.position);
+    return tags.map((t) => {
+      const size = Math.min(0.24, (t.room_w * 0.9) / Math.max(4, t.room.name.length * 0.6));
+      const xs = t.room.polygon.map((p) => p.x);
+      const ys = t.room.polygon.map((p) => p.y);
+      const cx2 = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const h = Math.max(...ys) - Math.min(...ys);
+      const half = t.room.name.length * size * 0.3;
+      const w = Math.max(...xs) - Math.min(...xs);
+      const lights = level.mepNodes.filter((n) => n.kind === 'light_ceiling').map((n) => n.position);
+      let best = { x: cx2, y: (Math.min(...ys) + Math.max(...ys)) / 2, s: Infinity };
+      for (const f of [0.68, 0.32, 0.78, 0.22, 0.5])
+        for (const g of [0, -0.12, 0.12, -0.24, 0.24]) {
+          const x = cx2 + g * w;
+          const y = Math.min(...ys) + h * f;
+          if (x - half < Math.min(...xs) + 0.1 || x + half > Math.max(...xs) - 0.1) continue;
+          const near = (b: { x: number; y: number }, m: number) => Math.abs(b.x - x) < half + m && Math.abs(b.y + 0 - (y - size * 0.3)) < size * 0.6 + m;
+          const s = busy.filter((b) => near(b, 0.3)).length * 3 + lights.filter((b) => near(b, 0.25)).length * 3 + Math.abs(g) + Math.abs(f - 0.6) * 0.5;
+          if (s < best.s) best = { x, y, s };
+        }
+      return { text: t.room.name, x: best.x, y: best.y, size };
+    });
+  }, [mode, level, tags]);
 
   const [hover, setHover] = useState<Vec | null>(null);
   const [wallStart, setWallStart] = useState<Vec | null>(null);
@@ -276,7 +326,16 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
 
   const edit = (fn: (lvl: FloorLevel, m: BuildingProject) => void) => {
     const next = structuredClone(p.model);
-    fn(next.levels[p.levelIndex] ?? next.levels[0], next);
+    const lvl = next.levels[p.levelIndex] ?? next.levels[0];
+    const had = new Set(lvl.openings.map((o) => o.id));
+    fn(lvl, next);
+    // A door just put in is hung by the standards (into the room, clear of furniture and other
+    // doors), not left facing whichever way its wall happened to be drawn.
+    const fresh = new Set(lvl.openings.filter((o) => o.kind === 'door' && !had.has(o.id)).map((o) => o.id));
+    if (fresh.size) {
+      const i = next.levels.indexOf(lvl);
+      lvl.openings = solveDoors(lvl, i > 0 ? next.levels[i - 1] : null, { only: fresh }).openings;
+    }
     p.onCommit(next);
   };
   const wallHeight = level.floorToFloorHeight - level.slabThickness;
@@ -320,6 +379,63 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
         }
         w.start = { x: s0.x + mv.x, y: s0.y + mv.y };
         w.end = { x: e0.x + mv.x, y: e0.y + mv.y };
+      }
+    } else if (d.target === 'gate') {
+      // A gate slides along the boundary, and round a corner onto another side.
+      const site = getSite(next);
+      const P = site.plot;
+      const dist: [PlotSide, number][] = [
+        ['N', Math.abs(cur.y - P.y)],
+        ['S', Math.abs(cur.y - (P.y + P.d))],
+        ['W', Math.abs(cur.x - P.x)],
+        ['E', Math.abs(cur.x - (P.x + P.w))],
+      ];
+      const side = dist.sort((a, b) => a[1] - b[1])[0][0];
+      const ns = side === 'N' || side === 'S';
+      const L = ns ? P.w : P.d;
+      const g0 = site.gates.find((g) => `gate:${g.id}` === d.id);
+      if (g0) {
+        // By how far it was dragged on its own side; placed under the pointer once it turns a corner.
+        const raw = side === g0.side ? g0.at + (ns ? dx : dy) : ns ? cur.x - P.x : cur.y - P.y;
+        const half = (Math.max(0.8, g0.width) + 0.7 + (g0.pedestrianWidth > 0 ? g0.pedestrianWidth + 0.6 : 0)) / 2 + 0.2;
+        const at = Math.round(Math.min(L - half, Math.max(half, raw)) * 20) / 20;
+        next.site = { ...site, gates: site.gates.map((g) => (g.id === g0.id ? { ...g, side, at } : g)) };
+      }
+    } else if (d.target === 'boundary' && d.run) {
+      // A boundary wall moves its straight run of the outline in or out, square to itself.
+      const site = getSite(d.base);
+      const pts = siteLayout(d.base).outline.map((q) => ({ ...q }));
+      const [ra, rb] = d.run;
+      const m = { x: (ra.x + rb.x) / 2, y: (ra.y + rb.y) / 2 };
+      const distTo = (a: Vec, b: Vec) => {
+        const L2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2 || 1;
+        const t = Math.max(0, Math.min(1, ((m.x - a.x) * (b.x - a.x) + (m.y - a.y) * (b.y - a.y)) / L2));
+        return Math.hypot(m.x - (a.x + (b.x - a.x) * t), m.y - (a.y + (b.y - a.y) * t));
+      };
+      let i = 0;
+      pts.forEach((q, j) => {
+        if (distTo(q, pts[(j + 1) % pts.length]) < distTo(pts[i], pts[(i + 1) % pts.length])) i = j;
+      });
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const n = { x: -(b.y - a.y) / L, y: (b.x - a.x) / L };
+      const off = snap(dx * n.x + dy * n.y);
+      for (const q of [a, b]) {
+        q.x += n.x * off;
+        q.y += n.y * off;
+      }
+      next.site = setOutline(site, pts);
+    } else if (d.target === 'section') {
+      // A section cut slides across itself; drawn-in defaults are kept from then on.
+      if (!next.sections.some((x) => x.id === d.id)) next.sections = defaultSections(next).map((x) => ({ ...x, start: { ...x.start }, end: { ...x.end } }));
+      const sec = next.sections.find((x) => x.id === d.id);
+      if (sec) {
+        const L = Math.hypot(sec.end.x - sec.start.x, sec.end.y - sec.start.y) || 1;
+        const n = { x: -(sec.end.y - sec.start.y) / L, y: (sec.end.x - sec.start.x) / L };
+        const off = snap(dx * n.x + dy * n.y);
+        sec.start = { x: sec.start.x + n.x * off, y: sec.start.y + n.y * off };
+        sec.end = { x: sec.end.x + n.x * off, y: sec.end.y + n.y * off };
       }
     } else if (d.target === 'opening') {
       const o = lvl.openings.find((x) => x.id === d.id);
@@ -439,6 +555,39 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
       return;
     }
 
+    // Dimension strings and boundary lengths: drag square to the line to move it in or out.
+    const dh = (e.target as Element).closest('[data-dim]') as SVGElement | null;
+    if (dh && p.tool === 'select' && !readOnly) {
+      drag.current = { kind: 'dim', key: dh.dataset.dim!, base: p.model, moved: false };
+      return;
+    }
+
+    // Corners and mid-points of the selected boundary: drag a corner to move it (double-click
+    // to remove it), drag a mid-point to bend that straight run with a new corner.
+    const bp = (e.target as Element).closest('[data-boundary-pt]') as SVGElement | null;
+    if (bp && p.selectedId === 'boundary') {
+      const index = Number(bp.dataset.boundaryPt);
+      const insert = bp.dataset.insert === '1';
+      if (!insert && e.detail === 2) {
+        const pts = siteLayout(p.model).outline;
+        if (pts.length > 3) {
+          const next = structuredClone(p.model);
+          next.site = setOutline(getSite(next), pts.filter((_, i) => i !== index));
+          p.onCommit(next);
+        }
+        return;
+      }
+      drag.current = { kind: 'boundary_pt', index, insert, base: p.model, moved: false };
+      return;
+    }
+
+    // Size handles of the selected gate.
+    const gh = (e.target as Element).closest('[data-gate-handle]') as SVGElement | null;
+    if (gh && p.selectedId?.startsWith('gate:')) {
+      drag.current = { kind: 'gate_handle', id: p.selectedId, which: gh.dataset.gateHandle as 'a' | 'b' | 'c', base: p.model, moved: false };
+      return;
+    }
+
     // Rotation handle of the selected item.
     const rotHandle = (e.target as Element).closest('[data-rotate]') as SVGElement | null;
     if (rotHandle && p.selectedId) {
@@ -455,7 +604,10 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
       case 'select': {
         if (hitKind && hitId) {
           p.onSelect(hitId, hitKind);
-          const movable = ['furniture', 'column', 'mep_node', 'wall', 'opening'].includes(hitKind);
+          const movable = ['furniture', 'column', 'mep_node', 'wall', 'opening', 'gate', 'boundary', 'section'].includes(hitKind);
+          const side = target?.dataset.side as PlotSide | undefined;
+          const ds = target?.dataset;
+          const run: [Vec, Vec] | undefined = ds?.ax ? [{ x: Number(ds.ax), y: Number(ds.ay) }, { x: Number(ds.bx), y: Number(ds.by) }] : undefined;
           if (movable && e.pointerType === 'touch') {
             drag.current = { kind: 'pan', x: e.clientX, y: e.clientY };
             cancelHold();
@@ -468,12 +620,12 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
               timer: window.setTimeout(() => {
                 hold.current = null;
                 if (drag.current?.kind !== 'pan' || vp.touches() !== 1) return;
-                drag.current = { kind: 'move', target, id, start: raw, base, moved: false };
+                drag.current = { kind: 'move', target, id, start: raw, base, moved: false, side, run };
                 navigator.vibrate?.(12);
                 force((n) => n + 1);
               }, 420),
             };
-          } else drag.current = movable ? { kind: 'move', target: hitKind, id: hitId, start: raw, base: p.model, moved: false } : { kind: 'pan', x: e.clientX, y: e.clientY };
+          } else drag.current = movable ? { kind: 'move', target: hitKind, id: hitId, start: raw, base: p.model, moved: false, side, run } : { kind: 'pan', x: e.clientX, y: e.clientY };
         } else {
           p.onSelect(null);
           drag.current = { kind: 'pan', x: e.clientX, y: e.clientY };
@@ -585,6 +737,21 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
       setDraft(next);
       return;
     }
+    if (d?.kind === 'dim') {
+      d.moved = true;
+      setDraft(moveDim(d.base, d.key, raw, geo.bounds));
+      return;
+    }
+    if (d?.kind === 'boundary_pt') {
+      d.moved = true;
+      setDraft(moveBoundaryPoint(d.base, d.index, d.insert, { x: snap(raw.x), y: snap(raw.y) }));
+      return;
+    }
+    if (d?.kind === 'gate_handle') {
+      d.moved = true;
+      setDraft(resizeGate(d.base, d.id, d.which, raw));
+      return;
+    }
     if (d?.kind === 'move') {
       if (!d.moved && Math.hypot(raw.x - d.start.x, raw.y - d.start.y) * k < 4) return;
       d.moved = true;
@@ -616,6 +783,21 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
       const worse = d.target === 'array' ? now.size > was.size : now.has(d.index);
       if (worse) toast(now.get(d.target === 'array' ? [...now.keys()][0] : d.index) === 'overlap' ? 'Panels would overlap, so it went back' : 'A panel would cross a hip, ridge or eave, so it went back');
       else p.onCommit(d.next);
+      return;
+    }
+    if (d.kind === 'dim') {
+      if (d.moved) p.onCommit(moveDim(d.base, d.key, raw, geo.bounds));
+      setDraft(null);
+      return;
+    }
+    if (d.kind === 'boundary_pt') {
+      if (d.moved) p.onCommit(moveBoundaryPoint(d.base, d.index, d.insert, { x: snap(raw.x), y: snap(raw.y) }));
+      setDraft(null);
+      return;
+    }
+    if (d.kind === 'gate_handle') {
+      if (d.moved) p.onCommit(resizeGate(d.base, d.id, d.which, raw));
+      setDraft(null);
       return;
     }
     if (d.kind === 'rotate') {
@@ -716,7 +898,7 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
           {ghostGeo && <path d={ghostGeo.pochePath} fill="none" stroke={INK_3} strokeWidth={WEIGHT.hair} strokeDasharray="4 3" vectorEffect={NS} opacity={0.5} />}
 
           {/* Site: plot, boundary wall, gates (ground floor) */}
-          {levelIndex === 0 && !(mode === 'structure' && layout) && <SitePlan model={model} k={kText} meter={mode !== 'mep'} />}
+          {levelIndex === 0 && !(mode === 'structure' && layout) && <SitePlan model={model} k={kText} meter={mode !== 'mep'} lenOff={boundaryLenOff} />}
 
           {/* Rooms */}
           <g opacity={wallsFaded}>
@@ -745,6 +927,8 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
               {level.mepNodes.map((n) => (n.model || n.kind === 'ac_split' || n.kind === 'ceiling_fan' ? <Fixture key={n.id} n={n} selected={sel === n.id} /> : null))}
             </g>
           )}
+          {levelIndex === 0 && !readOnly && p.tool === 'select' && !p.placing && sel?.startsWith('gate:') && <GateHandles model={model} id={sel} k={k} />}
+          {levelIndex === 0 && !readOnly && p.tool === 'select' && !p.placing && sel === 'boundary' && model.site && <BoundaryHandles model={model} k={k} />}
           {mode === 'plan' && !readOnly && p.tool === 'select' && !p.placing && sel && <RotateHandle level={level} id={sel} k={k} rotating={drag.current?.kind === 'rotate' ? (drag.current as { angle: number }).angle : null} />}
 
           {/* Stairs */}
@@ -908,7 +1092,7 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
           ))}
 
           {/* Section markers */}
-          {mode === 'plan' && <PowerMarks level={level} tags={tags} kText={kText} />}
+          {mode === 'plan' && <PowerMarks level={level} tags={tags} kText={kText} marks={[...fixedMarks, ...ventMarks]} />}
           {mode === 'plan' &&
             defaultSections(model).map((s) => {
               // Marks out past the dimension strings, clear of the plan.
@@ -917,8 +1101,7 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
               const e = { ...s, start: { x: s.start.x - u.x * 3.2, y: s.start.y - u.y * 3.2 }, end: { x: s.end.x + u.x * 3.2, y: s.end.y + u.y * 3.2 } };
               return <SectionMark key={s.id} s={e} k={print || layout ? 1e6 : k} />;
             })}
-          {mode === 'plan' && <ElevationMarks bounds={geo.bounds} xs={model.grid.xAxes.map((a) => a.coord)} ys={model.grid.yAxes.map((a) => a.coord)} />}
-          {mode === 'plan' && <MechVent level={level} />}
+          {mode === 'plan' && <MechVent vents={vents} />}
 
           {/* Selection */}
           {!readOnly && <Selection model={model} level={level} geoFrames={geo.frames} selectedId={sel} k={k} />}
@@ -1102,7 +1285,7 @@ function PlanSurface(p: Props & { paper: SheetInfo | null; canPaper: boolean; pa
           <Maximize2 className="h-4 w-4" />
         </ZoomBtn>
       </div>
-      {!layout && <ScaleAndNorth k={k} />}
+      {!layout && <ScaleAndNorth k={k} northDeg={model.site ? (getSite(model).geo?.northDeg ?? 0) : 0} />}
     </div>
   );
 }
@@ -1137,15 +1320,24 @@ function ToolHint({ tool, wallStarted }: { tool: CADTool; wallStarted: boolean }
   );
 }
 
-function ScaleAndNorth({ k }: { k: number }) {
+/** Scale bar and the one north point: turned to true north when the site is on the map. */
+function ScaleAndNorth({ k, northDeg = 0 }: { k: number; northDeg?: number }) {
   const steps = [0.5, 1, 2, 5, 10, 20, 50];
   const L = steps.find((s) => s * k >= 70) ?? 50;
   const px = L * k;
   return (
     <div className="pointer-events-none absolute bottom-[146px] left-3 flex items-end gap-4 lg:bottom-4">
-      <svg width={28} height={36} viewBox="0 0 28 36" aria-label="North">
-        <path d="M14 2 L22 26 L14 21 L6 26 Z" fill={INK} />
-        <text x={14} y={35} textAnchor="middle" fontSize={9} fontWeight={600} fill={INK_2}>
+      <svg width={40} height={40} viewBox="0 0 40 40" aria-label={`North, ${Math.round(northDeg)}° from up`}>
+        <circle cx={20} cy={20} r={13} fill="#fff" stroke={INK} strokeWidth={1} />
+        <path d="M20 9 L25 27 L20 24 L15 27 Z" fill={INK} transform={northDeg ? `rotate(${northDeg} 20 20)` : undefined} />
+        <text
+          x={20 + 17 * Math.sin((northDeg * Math.PI) / 180)}
+          y={20 - 17 * Math.cos((northDeg * Math.PI) / 180) + 3}
+          textAnchor="middle"
+          fontSize={8}
+          fontWeight={700}
+          fill={INK}
+        >
           N
         </text>
       </svg>
@@ -1241,6 +1433,13 @@ function DimChainView({ c, k }: { c: ReturnType<typeof dimensionChains>[number];
         </>
       )}
       {line(P(first, c.overallAt), P(last, c.overallAt), 'overall')}
+      {/* Grab lines: drag a string in or out. */}
+      {(c.stops.length > 2 ? (['chain', 'overall'] as const) : (['overall'] as const)).map((w) => {
+        const at = w === 'chain' ? c.at : c.overallAt;
+        const a = P(first, at);
+        const b = P(last, at);
+        return <line key={`h${w}`} data-dim={`${c.side}:${w}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth={12} vectorEffect={NS} pointerEvents="stroke" style={{ cursor: horizontal ? 'ns-resize' : 'ew-resize' }} />;
+      })}
       {[first, last].map((s, i) => {
         const q = P(s, c.overallAt);
         return <line key={`o${i}`} x1={q.x - tick} y1={q.y + tick} x2={q.x + tick} y2={q.y - tick} strokeWidth={WEIGHT.medium} />;
@@ -1298,13 +1497,29 @@ const inAnyRoom = (rooms: FloorLevel['rooms'], x: number, y: number) =>
     return inside;
   });
 
-function OpeningTag({ s, frame, rooms }: { s: ReturnType<typeof openingSymbol>; frame: ReturnType<typeof wallFrame>; rooms: FloorLevel['rooms'] }) {
+const roomAt = (rooms: FloorLevel['rooms'], x: number, y: number) =>
+  rooms.find((r) => {
+    let inside = false;
+    const q = r.polygon;
+    for (let i = 0, j = q.length - 1; i < q.length; j = i++) if (q[i].y > y !== q[j].y > y && x < ((q[j].x - q[i].x) * (y - q[i].y)) / (q[j].y - q[i].y) + q[i].x) inside = !inside;
+    return inside;
+  }) ?? null;
+
+type Box = { x0: number; x1: number; y0: number; y1: number };
+const hits = (a: Box, b: Box) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+
+/** Where an opening's mark sits: a window's outside the building, a door's on its swing side. */
+function openingTagAt(s: ReturnType<typeof openingSymbol>, frame: ReturnType<typeof wallFrame>, rooms: FloorLevel['rooms']): Vec {
   const o = s.opening;
-  // A window on an outside wall has its mark outside the building, clear of the room's name.
   const reach = frame.wall.thickness / 2 + 0.28;
   const outward = [1, -1].find((k) => !inAnyRoom(rooms, s.center.x + frame.n.x * k * reach, s.center.y + frame.n.y * k * reach));
   const side = o.kind === 'door' ? -(o.swingDirection >= 0 ? 1 : -1) : outward ?? 1;
-  const at = { x: s.center.x + frame.n.x * side * (frame.wall.thickness / 2 + 0.28), y: s.center.y + frame.n.y * side * (frame.wall.thickness / 2 + 0.28) };
+  return { x: s.center.x + frame.n.x * side * reach, y: s.center.y + frame.n.y * side * reach };
+}
+
+function OpeningTag({ s, frame, rooms }: { s: ReturnType<typeof openingSymbol>; frame: ReturnType<typeof wallFrame>; rooms: FloorLevel['rooms'] }) {
+  const o = s.opening;
+  const at = openingTagAt(s, frame, rooms);
   const isDoor = o.kind === 'door';
   return (
     <g pointerEvents="none">
@@ -1323,20 +1538,18 @@ function OpeningTag({ s, frame, rooms }: { s: ReturnType<typeof openingSymbol>; 
 const POWER_MARK = '#B42318';
 
 /** Where the power comes in: the electricity meter, the main board and the inverter, named on the plan. */
-function PowerMarks({ level, tags, kText }: { level: FloorLevel; tags: ReturnType<typeof roomTag>[]; kText: number }) {
+function PowerMarks({ level, tags, kText, marks }: { level: FloorLevel; tags: ReturnType<typeof roomTag>[]; kText: number; marks: Box[] }) {
   const NAMES: Record<string, string> = { utility_meter: 'METER', mdb: 'D-BOARD', solar_inv: 'INVERTER' };
   const nodes = level.mepNodes.filter((n) => NAMES[n.kind] && (n.kind !== 'mdb' || level.index === 0 || !n.label || /^MDB(-1)?$/i.test(n.label.trim())));
   const H = 0.3;
-  type Box = { x0: number; x1: number; y0: number; y1: number };
-  const hits = (a: Box, b: Box) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-  // Room names and areas are never covered.
-  const taken: Box[] = tags.map((t) => {
+  // Room names and areas, door and window marks, stair notes and ventilation notes are never covered.
+  const taken: Box[] = [...marks, ...tags.map((t) => {
     const scale = Math.min(1, Math.max(0.65, t.room_w / 2.6));
     const nameSize = Math.max(TEXT.roomName * scale, 11 / kText);
     const areaSize = Math.max(TEXT.roomArea * scale, 9.5 / kText);
     const w = Math.max(t.room.name.length * nameSize * 0.62, 7 * areaSize * 0.55) + 0.1;
     return { x0: t.at.x - w / 2, x1: t.at.x + w / 2, y0: t.at.y - nameSize * 1.1, y1: t.at.y + areaSize * 2.9 };
-  });
+  })];
   // A tag stays on its own side of the walls: in the point's room, or outside the building.
   const roomOf = (x: number, y: number) =>
     level.rooms.find((r) => {
@@ -1404,105 +1617,106 @@ function clearSize(r: FloorLevel['rooms'][number], walls: FloorLevel['walls']) {
   };
 }
 
-/** Elevation marks: an arrow at each side pointing at the facade, named for its elevation (sheet A-201). */
-function ElevationMarks({ bounds, xs, ys }: { bounds: { minX: number; minY: number; maxX: number; maxY: number }; xs: number[]; ys: number[] }) {
-  const off = 4.1;
-  // A quarter of the way along each side, in the widest gap between grid lines there.
-  const between = (lo: number, hi: number, axes: number[], at: number) => {
-    const cuts = [lo, ...axes.filter((a) => a > lo && a < hi).sort((a, b) => a - b), hi];
-    let best = { c: at, gap: -1 };
-    for (let i = 1; i < cuts.length; i++) {
-      const c = (cuts[i - 1] + cuts[i]) / 2;
-      const gap = cuts[i] - cuts[i - 1] - Math.abs(c - at) * 0.5;
-      if (gap > best.gap) best = { c, gap };
+const VENT_TEXT = 0.12;
+
+/**
+ * Mechanical ventilation, laid out: from each extract fan a duct to the nearest outside wall and
+ * out. The words go inside the room along that wall, beside the duct, where nothing else is
+ * written (outside, the setback is full of window marks and dimension strings).
+ */
+export function ventLayout(level: FloorLevel, avoid: Box[] = []) {
+  const fans = level.mepNodes.filter((n) => n.label === 'EF');
+  const ext = level.walls.filter((w) => w.isExterior);
+  if (!fans.length || !ext.length) return [];
+  const taken = [...avoid];
+  return fans.flatMap((f) => {
+    let best: { p: Vec; n: Vec; d: number; t: number } | null = null;
+    for (const w of ext) {
+      const dx = w.end.x - w.start.x;
+      const dy = w.end.y - w.start.y;
+      const L = Math.hypot(dx, dy) || 1;
+      const u = Math.max(0, Math.min(1, ((f.position.x - w.start.x) * dx + (f.position.y - w.start.y) * dy) / (L * L)));
+      const p = { x: w.start.x + dx * u, y: w.start.y + dy * u };
+      const d = Math.hypot(f.position.x - p.x, f.position.y - p.y);
+      // Outward normal: away from the fan.
+      let n = { x: -dy / L, y: dx / L };
+      if ((f.position.x - p.x) * n.x + (f.position.y - p.y) * n.y > 0) n = { x: -n.x, y: -n.y };
+      if (!best || d < best.d) best = { p, n, d, t: w.thickness };
     }
-    return best.c;
-  };
-  const cx = between(bounds.minX, bounds.maxX, xs, bounds.minX + (bounds.maxX - bounds.minX) * 0.3);
-  const cy = between(bounds.minY, bounds.maxY, ys, bounds.minY + (bounds.maxY - bounds.minY) * 0.3);
-  const marks = [
-    { k: 'N', x: cx, y: bounds.minY - off, dx: 0, dy: 1 },
-    { k: 'S', x: cx, y: bounds.maxY + off, dx: 0, dy: -1 },
-    { k: 'W', x: bounds.minX - off, y: cy, dx: 1, dy: 0 },
-    { k: 'E', x: bounds.maxX + off, y: cy, dx: -1, dy: 0 },
-  ];
-  const r = 0.34;
-  return (
-    <g pointerEvents="none">
-      {marks.map((m) => {
-        const tip = { x: m.x + m.dx * r * 1.9, y: m.y + m.dy * r * 1.9 };
-        const nx = -m.dy;
-        const ny = m.dx;
-        return (
-          <g key={m.k}>
-            <path d={`M${tip.x} ${tip.y}L${m.x + nx * r * 0.95} ${m.y + ny * r * 0.95}L${m.x - nx * r * 0.95} ${m.y - ny * r * 0.95}Z`} fill={INK} />
-            <circle cx={m.x} cy={m.y} r={r} fill="#fff" stroke={INK} strokeWidth={WEIGHT.medium} vectorEffect={NS} />
-            <line x1={m.x - r} y1={m.y} x2={m.x + r} y2={m.y} stroke={INK} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
-            <text x={m.x} y={m.y - 0.07} textAnchor="middle" fontSize={0.2} fontWeight={700} fill={INK}>
-              {m.k}
-            </text>
-            <text x={m.x} y={m.y + 0.22} textAnchor="middle" fontSize={0.12} fill={INK_2}>
-              A-201
-            </text>
-          </g>
-        );
-      })}
-    </g>
-  );
+    if (!best) return [];
+    const { p, n, t } = best;
+    const out = { x: p.x + n.x * (t / 2 + 0.45), y: p.y + n.y * (t / 2 + 0.45) };
+    const vertical = Math.abs(n.x) > Math.abs(n.y);
+    const a = { x: -n.y, y: n.x };
+    const room = roomAt(level.rooms, f.position.x, f.position.y);
+    const h = VENT_TEXT * 1.3;
+    // Just inside the wall face, beside the duct on either side; the short form where the long one will not fit.
+    let label = null as { x: number; y: number; text: string; box: Box; along?: boolean } | null;
+    for (const text of ['MECHANICAL VENTILATION', 'MECH. VENT.'])
+      for (const sgn of [1, -1]) {
+        if (label) break;
+        const w = text.length * VENT_TEXT * 0.68;
+        const inset = t / 2 + 0.06 + h / 2;
+        const c = { x: p.x - n.x * inset + a.x * sgn * (w / 2 + 0.1), y: p.y - n.y * inset + a.y * sgn * (w / 2 + 0.1) };
+        const box: Box = vertical ? { x0: c.x - h / 2, x1: c.x + h / 2, y0: c.y - w / 2, y1: c.y + w / 2 } : { x0: c.x - w / 2, x1: c.x + w / 2, y0: c.y - h / 2, y1: c.y + h / 2 };
+        const corners = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]];
+        if (!corners.every(([x, y]) => roomAt(level.rooms, x, y)?.id === room?.id)) continue;
+        if (taken.some((q) => hits(q, box))) continue;
+        label = { ...c, text, box };
+      }
+    // Else along the duct itself, beside it, reading up the page or left to right.
+    const dl = Math.hypot(f.position.x - p.x, f.position.y - p.y);
+    if (!label && dl > 0.5)
+      for (const text of ['MECH. VENT.', 'MV'])
+        for (const sgn of [1, -1]) {
+          if (label) break;
+          const w = text.length * VENT_TEXT * 0.68;
+          if (w > dl - 0.2) continue;
+          const m = { x: (f.position.x + p.x) / 2, y: (f.position.y + p.y) / 2 };
+          const c = { x: m.x + a.x * sgn * (h / 2 + 0.05), y: m.y + a.y * sgn * (h / 2 + 0.05) };
+          const box: Box = !vertical ? { x0: c.x - h / 2, x1: c.x + h / 2, y0: c.y - w / 2, y1: c.y + w / 2 } : { x0: c.x - w / 2, x1: c.x + w / 2, y0: c.y - h / 2, y1: c.y + h / 2 };
+          if (taken.some((q) => hits(q, box))) continue;
+          label = { ...c, text, box, along: true };
+        }
+    if (label) taken.push(label.box);
+    // The duct, as thin boxes, so names and marks keep off it.
+    const seg = (a1: Vec, b1: Vec): Box => ({ x0: Math.min(a1.x, b1.x) - 0.06, x1: Math.max(a1.x, b1.x) + 0.06, y0: Math.min(a1.y, b1.y) - 0.06, y1: Math.max(a1.y, b1.y) + 0.06 });
+    const duct = [seg(f.position, p), seg(p, { x: out.x + n.x * 0.16, y: out.y + n.y * 0.16 })];
+    return [{ id: f.id, fan: f.position, p, n, out, vertical: label?.along ? !vertical : vertical, label, duct }];
+  });
 }
 
 /** Mechanical ventilation: from each extract fan, a dashed duct to the nearest outside wall and out. */
-function MechVent({ level }: { level: FloorLevel }) {
-  const fans = level.mepNodes.filter((n) => n.label === 'EF');
-  const ext = level.walls.filter((w) => w.isExterior);
-  if (!fans.length || !ext.length) return null;
+function MechVent({ vents }: { vents: ReturnType<typeof ventLayout> }) {
+  if (!vents.length) return null;
   return (
     <g pointerEvents="none">
-      {fans.map((f) => {
-        let best: { p: Vec; n: Vec; d: number; t: number } | null = null;
-        for (const w of ext) {
-          const dx = w.end.x - w.start.x;
-          const dy = w.end.y - w.start.y;
-          const L = Math.hypot(dx, dy) || 1;
-          const u = Math.max(0, Math.min(1, ((f.position.x - w.start.x) * dx + (f.position.y - w.start.y) * dy) / (L * L)));
-          const p = { x: w.start.x + dx * u, y: w.start.y + dy * u };
-          const d = Math.hypot(f.position.x - p.x, f.position.y - p.y);
-          // Outward normal: away from the fan.
-          let n = { x: -dy / L, y: dx / L };
-          if ((f.position.x - p.x) * n.x + (f.position.y - p.y) * n.y > 0) n = { x: -n.x, y: -n.y };
-          if (!best || d < best.d) best = { p, n, d, t: w.thickness };
-        }
-        if (!best) return null;
-        const { p, n, t } = best;
-        const out = { x: p.x + n.x * (t / 2 + 0.45), y: p.y + n.y * (t / 2 + 0.45) };
-        const vertical = Math.abs(n.x) > Math.abs(n.y);
-        const lx = out.x + n.x * 0.12;
-        const ly = out.y + n.y * 0.12;
-        const tsize = 0.13;
-        return (
-          <g key={f.id}>
-            <rect x={f.position.x - 0.14} y={f.position.y - 0.14} width={0.28} height={0.28} fill="#fff" stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.light} vectorEffect={NS} />
-            <line x1={f.position.x - 0.1} y1={f.position.y - 0.1} x2={f.position.x + 0.1} y2={f.position.y + 0.1} stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
-            <line x1={f.position.x + 0.1} y1={f.position.y - 0.1} x2={f.position.x - 0.1} y2={f.position.y + 0.1} stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
-            <polyline points={`${f.position.x},${f.position.y} ${p.x},${p.y} ${out.x},${out.y}`} fill="none" stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.medium} strokeDasharray="4 2.5" vectorEffect={NS} />
-            <path d={`M${out.x + n.x * 0.16} ${out.y + n.y * 0.16}L${out.x - n.y * 0.09} ${out.y + n.x * 0.09}L${out.x + n.y * 0.09} ${out.y - n.x * 0.09}Z`} fill={MEP_COLOR.hvac} />
+      {vents.map(({ id, fan, p, n, out, vertical, label }) => (
+        <g key={id}>
+          <rect x={fan.x - 0.14} y={fan.y - 0.14} width={0.28} height={0.28} fill="#fff" stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.light} vectorEffect={NS} />
+          <line x1={fan.x - 0.1} y1={fan.y - 0.1} x2={fan.x + 0.1} y2={fan.y + 0.1} stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
+          <line x1={fan.x + 0.1} y1={fan.y - 0.1} x2={fan.x - 0.1} y2={fan.y + 0.1} stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
+          <polyline points={`${fan.x},${fan.y} ${p.x},${p.y} ${out.x},${out.y}`} fill="none" stroke={MEP_COLOR.hvac} strokeWidth={WEIGHT.medium} strokeDasharray="4 2.5" vectorEffect={NS} />
+          <path d={`M${out.x + n.x * 0.16} ${out.y + n.y * 0.16}L${out.x - n.y * 0.09} ${out.y + n.x * 0.09}L${out.x + n.y * 0.09} ${out.y - n.x * 0.09}Z`} fill={MEP_COLOR.hvac} />
+          {label && (
             <text
-              x={lx}
-              y={ly}
-              transform={vertical ? `rotate(-90 ${lx} ${ly})` : undefined}
-              dx={vertical ? 0 : 0}
-              dy={vertical ? (n.x > 0 ? tsize * 1.1 : -tsize * 0.35) : n.y > 0 ? tsize * 1.1 : -tsize * 0.35}
+              x={label.x}
+              y={label.y + VENT_TEXT * 0.36}
+              transform={vertical ? `rotate(-90 ${label.x} ${label.y})` : undefined}
               textAnchor="middle"
-              fontSize={tsize}
+              fontSize={VENT_TEXT}
               fontWeight={700}
               fill={MEP_COLOR.hvac}
-              letterSpacing={0.01}
+              stroke="#fff"
+              strokeWidth={2.5}
+              strokeLinejoin="round"
+              style={{ paintOrder: 'stroke' }}
             >
-              MECHANICAL VENTILATION
+              {label.text}
             </text>
-          </g>
-        );
-      })}
+          )}
+        </g>
+      ))}
     </g>
   );
 }
@@ -1523,6 +1737,8 @@ function SectionMark({ s, k }: { s: BuildingProject['sections'][number]; k: numb
           <path d={`M${q.x + n.x * r * 0.6} ${q.y + n.y * r * 0.6} L${q.x + n.x * r * 1.9} ${q.y + n.y * r * 1.9}`} stroke={INK} strokeWidth={WEIGHT.cut} vectorEffect={NS} />
           <circle cx={q.x} cy={q.y} r={r} fill="#fff" stroke={INK} strokeWidth={WEIGHT.medium} vectorEffect={NS} />
           <line x1={q.x - r} y1={q.y} x2={q.x + r} y2={q.y} stroke={INK} strokeWidth={WEIGHT.hair} vectorEffect={NS} />
+          {/* Grab target: drag either bubble to slide the cut across. */}
+          <circle data-kind="section" data-id={s.id} pointerEvents="all" cx={q.x + n.x * r * 0.8} cy={q.y + n.y * r * 0.8} r={r * 1.7} fill="transparent" style={{ cursor: 'move' }} />
           {TEXT.bubble * k >= 6 && (
             <>
               <text x={q.x} y={q.y - 0.06} textAnchor="middle" fontSize={0.19} fontWeight={700} fill={INK}>
@@ -1537,6 +1753,32 @@ function SectionMark({ s, k }: { s: BuildingProject['sections'][number]; k: numb
       ))}
     </g>
   );
+}
+
+/**
+ * The stair's UP/DN and its riser and going note, on the first treads by the walking line:
+ * two short lines sized to the flight's width, so they stay inside the stair.
+ */
+function stairLabel(s: FloorLevel['stairs'][number], rise: number, down?: boolean) {
+  const g = stairGeometry(s);
+  const P = g.toPlan;
+  const half = g.U / 2;
+  const mid = g.u ? (g.run + g.T) / 2 : 0;
+  const path = g.u ? [P(half / 2, 0.08), P(half / 2, mid), P(half * 1.5, mid), P(half * 1.5, 0.12)] : [P(half, 0.08), P(half, g.T - 0.12)];
+  const line = down ? [...path].reverse() : path;
+  const st = line[0];
+  const n0 = line[1];
+  const L0 = Math.hypot(n0.x - st.x, n0.y - st.y) || 1;
+  const lab = { x: st.x + ((n0.x - st.x) / L0) * 0.62, y: st.y + ((n0.y - st.y) / L0) * 0.62 };
+  const text = down ? 'DN' : 'UP';
+  // As Maldivian sets letter it: risers × rise, goings × going, in metres.
+  const lines = [`${g.n}R x ${(rise / g.n).toFixed(3)}`, `${g.n - (g.u ? 2 : 1)}G x ${g.going.toFixed(3)}`];
+  const room = (g.u ? half : g.U) - 0.12;
+  const longest = Math.max(...lines.map((l) => l.length));
+  const size = Math.max(0.08, Math.min(0.13, room / (longest * 0.58)));
+  const w = Math.max(0.5, longest * size * 0.58);
+  const box: Box = { x0: lab.x - w / 2, x1: lab.x + w / 2, y0: lab.y - 0.16, y1: lab.y + 0.1 + lines.length * size * 1.25 };
+  return { lab, text, lines, size, box };
 }
 
 /** A stair as it is built: treads, half landing, direction of travel; cut on the floor it leaves, whole on the floor it reaches. */
@@ -1562,13 +1804,7 @@ function Stair({ s, rise, down }: { s: FloorLevel['stairs'][number]; rise: numbe
   const ux = (e.x - d0.x) / L;
   const uy = (e.y - d0.y) / L;
   const st = line[0];
-  const n0 = line[1];
-  const L0 = Math.hypot(n0.x - st.x, n0.y - st.y) || 1;
-  // Label on the first treads, beside the walking line's start.
-  const lab = { x: st.x + ((n0.x - st.x) / L0) * 0.62, y: st.y + ((n0.y - st.y) / L0) * 0.62 };
-  const text = down ? 'DN' : 'UP';
-  // As Maldivian sets letter it: risers × rise, goings × going, in metres.
-  const note = `${g.n}R x ${(rise / g.n).toFixed(3)} · ${g.n - (g.u ? 2 : 1)}G x ${g.going.toFixed(3)}`;
+  const { lab, text, lines, size } = stairLabel(s, rise, down);
   return (
     <g pointerEvents="none" stroke={INK_2} fill="none">
       <rect x={g.x0} y={g.y0} width={g.x1 - g.x0} height={g.y1 - g.y0} fill="#fff" strokeWidth={WEIGHT.medium} vectorEffect={NS} />
@@ -1580,9 +1816,11 @@ function Stair({ s, rise, down }: { s: FloorLevel['stairs'][number]; rise: numbe
         <text x={lab.x} y={lab.y + 0.06} fontSize={0.2} fontWeight={700}>
           {text}
         </text>
-        <text x={lab.x} y={lab.y + 0.27} fontSize={0.14}>
-          {note}
-        </text>
+        {lines.map((l, i) => (
+          <text key={i} x={lab.x} y={lab.y + 0.06 + (i + 1) * size * 1.25} fontSize={size}>
+            {l}
+          </text>
+        ))}
       </g>
     </g>
   );
@@ -1601,6 +1839,177 @@ function Furniture({ f, selected }: { f: FurnitureItem; selected: boolean }) {
     <g data-kind="furniture" data-id={f.id} transform={`translate(${f.position.x} ${f.position.y}) rotate(${f.rotation})`}>
       <rect x={-w / 2} y={-d / 2} width={w} height={d} fill="transparent" stroke="none" />
       <PlanPrims prims={prims} ink={selected ? ACCENT : INK_2} fill={selected ? '#F3F6FE' : '#FFFFFF'} width={WEIGHT.light + 0.15} />
+    </g>
+  );
+}
+
+/**
+ * Resize a gate from one of its handles: the start of the main gate (its far end stays put),
+ * the joint between gate and door (the main gate's width, the door moving along), or the end
+ * of the door (the door's width). Widths are clear openings, to 50 mm.
+ */
+export function resizeGate(base: BuildingProject, id: string, which: 'a' | 'b' | 'c', cur: Vec): BuildingProject {
+  const next = structuredClone(base);
+  const site = getSite(next);
+  const g = site.gates.find((x) => `gate:${x.id}` === id);
+  const drawn = siteLayout(base).gates.find((x) => `gate:${x.gate.id}` === id);
+  if (!g || !drawn) return next;
+  // Measured along the gate's own edge, from where it starts as drawn: edges of a shaped or
+  // surveyed outline can run either way along the plan axes.
+  const { a, b } = drawn.span;
+  const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const u = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+  const sAt = (cur.x - a.x) * u.x + (cur.y - a.y) * u.y;
+  const pier = PIERS[g.kind];
+  const mainW = Math.max(0.8, g.width) + pier;
+  const r = (n: number) => Math.round(n * 20) / 20;
+  let width = g.width;
+  let ped = g.pedestrianWidth;
+  let start = 0;
+  if (which === 'a') {
+    // The start moves; the gate's far end stays put.
+    width = r(Math.min(8, Math.max(0.8, mainW - sAt - pier)));
+    start = mainW - (width + pier);
+  } else if (which === 'b') width = r(Math.min(8, Math.max(0.8, sAt - pier)));
+  else ped = r(Math.min(2, Math.max(0.7, sAt - mainW - PIERS.pedestrian)));
+  const total = width + pier + (ped > 0 ? ped + PIERS.pedestrian : 0);
+  const c = { x: a.x + u.x * (start + total / 2), y: a.y + u.y * (start + total / 2) };
+  const P = site.plot;
+  const ns = g.side === 'N' || g.side === 'S';
+  next.site = { ...site, gates: site.gates.map((x) => (x.id === g.id ? { ...x, width, pedestrianWidth: ped, at: Math.round((ns ? c.x - P.x : c.y - P.y) * 100) / 100 } : x)) };
+  return next;
+}
+
+/**
+ * Move a measurement line to the pointer, square to itself: a side's dimension string ('top:chain',
+ * 'left:overall'…) by its distance from the building's face, or the boundary lengths ('boundary:i',
+ * the i-th side of the plot) by their distance out from the property line. To 50 mm.
+ */
+export function moveDim(base: BuildingProject, key: string, cur: Vec, b: { minX: number; minY: number; maxX: number; maxY: number }): BuildingProject {
+  const next = structuredClone(base);
+  const [side, which] = key.split(':');
+  const r = (n: number) => Math.round(n * 20) / 20;
+  if (side === 'boundary') {
+    const pts = siteLayout(base).outline;
+    const i = Number(which);
+    const a = pts[i];
+    const c = pts[(i + 1) % pts.length];
+    if (!a || !c) return next;
+    const cx = pts.reduce((t, q) => t + q.x, 0) / pts.length;
+    const cy = pts.reduce((t, q) => t + q.y, 0) / pts.length;
+    const L = Math.hypot(c.x - a.x, c.y - a.y) || 1;
+    let n = { x: -(c.y - a.y) / L, y: (c.x - a.x) / L };
+    const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 };
+    if ((m.x - cx) * n.x + (m.y - cy) * n.y < 0) n = { x: -n.x, y: -n.y };
+    next.boundaryDimOffsets = { ...(next.boundaryDimOffsets ?? {}), [i]: Math.max(0.15, r((cur.x - m.x) * n.x + (cur.y - m.y) * n.y)) };
+    return next;
+  }
+  const s = side as 'top' | 'bottom' | 'left' | 'right';
+  const dist = s === 'top' ? b.minY - cur.y : s === 'bottom' ? cur.y - b.maxY : s === 'left' ? b.minX - cur.x : cur.x - b.maxX;
+  next.dimOffsets = { ...(next.dimOffsets ?? {}), [s]: { ...(next.dimOffsets?.[s] ?? {}), [which]: Math.max(0.3, r(dist)) } };
+  return next;
+}
+
+/** Move a corner of the plot outline, or add one in the middle of a straight run (index: the run's first corner). */
+export function moveBoundaryPoint(base: BuildingProject, index: number, insert: boolean, cur: Vec): BuildingProject {
+  const next = structuredClone(base);
+  const pts = siteLayout(base).outline.map((q) => ({ ...q }));
+  if (insert) pts.splice(index + 1, 0, cur);
+  else if (pts[index]) pts[index] = cur;
+  // Sides are numbered from their first corner: a new corner shifts the later ones' dragged lengths along.
+  if (insert && next.boundaryDimOffsets) {
+    const o: Record<number, number> = {};
+    for (const [k, v] of Object.entries(next.boundaryDimOffsets)) o[Number(k) > index ? Number(k) + 1 : Number(k)] = v;
+    next.boundaryDimOffsets = o;
+  }
+  next.site = setOutline(getSite(next), pts);
+  return next;
+}
+
+/** Corner and mid-point handles on the selected boundary, with each straight run's length. */
+function BoundaryHandles({ model, k }: { model: BuildingProject; k: number }) {
+  const pts = siteLayout(model).outline;
+  if (pts.length < 3) return null;
+  const r = 6 / k;
+  const fs = 10 / k;
+  const cx = pts.reduce((t, q) => t + q.x, 0) / pts.length;
+  const cy = pts.reduce((t, q) => t + q.y, 0) / pts.length;
+  return (
+    <g>
+      <polygon points={pts.map((q) => `${q.x},${q.y}`).join(' ')} fill="none" stroke={ACCENT} strokeWidth={1.6} vectorEffect={NS} pointerEvents="none" />
+      {pts.map((a, i) => {
+        const b = pts[(i + 1) % pts.length];
+        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const L = Math.hypot(b.x - a.x, b.y - a.y);
+        let n = { x: -(b.y - a.y) / (L || 1), y: (b.x - a.x) / (L || 1) };
+        if ((m.x - cx) * n.x + (m.y - cy) * n.y < 0) n = { x: -n.x, y: -n.y };
+        const text = fmtMM(L);
+        const q = { x: m.x + n.x * (r + 14 / k), y: m.y + n.y * (r + 14 / k) };
+        return (
+          <g key={`e${i}`}>
+            {L * k > 70 && (
+              <g pointerEvents="none">
+                <rect x={q.x - (text.length * fs * 0.3 + 4 / k)} y={q.y - fs * 0.72} width={text.length * fs * 0.6 + 8 / k} height={fs * 1.45} rx={fs * 0.4} fill="#1A1917" />
+                <text x={q.x} y={q.y + fs * 0.35} fontSize={fs} fill="#fff" textAnchor="middle" style={{ fontFeatureSettings: '"tnum"' }}>
+                  {text}
+                </text>
+              </g>
+            )}
+            {L * k > 28 && <circle data-boundary-pt={i} data-insert="1" cx={m.x} cy={m.y} r={r * 0.8} fill={ACCENT} fillOpacity={0.15} stroke={ACCENT} strokeWidth={1.4} vectorEffect={NS} style={{ cursor: 'copy' }} />}
+          </g>
+        );
+      })}
+      {pts.map((q, i) => (
+        <rect key={`c${i}`} data-boundary-pt={i} x={q.x - r} y={q.y - r} width={r * 2} height={r * 2} rx={r * 0.3} fill="#fff" stroke={ACCENT} strokeWidth={1.6} vectorEffect={NS} style={{ cursor: 'move' }} />
+      ))}
+    </g>
+  );
+}
+
+/** Size handles on the selected gate: its start, the joint with the door, and the door's end, with the clear widths. */
+function GateHandles({ model, id, k }: { model: BuildingProject; id: string; k: number }) {
+  const g = siteLayout(model).gates.find((x) => `gate:${x.gate.id}` === id);
+  if (!g) return null;
+  const { a, b } = g.span;
+  const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const u = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+  const joint = { x: a.x + u.x * g.main.width, y: a.y + u.y * g.main.width };
+  const r = 6 / k;
+  const fs = 11 / k;
+  const handles: ['a' | 'b' | 'c', Vec][] = g.ped ? [['a', a], ['b', joint], ['c', b]] : [['a', a], ['b', b]];
+  // Width labels on the street side of the gate.
+  const lab = (c: Vec, text: string, key: string) => {
+    const q = { x: c.x + g.out.x * (0.55 + 14 / k), y: c.y + g.out.y * (0.55 + 14 / k) };
+    return (
+      <g key={key} pointerEvents="none">
+        <rect x={q.x - (text.length * fs * 0.32 + 5 / k)} y={q.y - fs * 0.75} width={text.length * fs * 0.64 + 10 / k} height={fs * 1.5} rx={fs * 0.4} fill="#1A1917" />
+        <text x={q.x} y={q.y + fs * 0.35} fontSize={fs} fill="#fff" textAnchor="middle" style={{ fontFeatureSettings: '"tnum"' }}>
+          {text}
+        </text>
+      </g>
+    );
+  };
+  return (
+    <g>
+      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={ACCENT} strokeWidth={2} vectorEffect={NS} pointerEvents="none" />
+      {lab(g.main.center, `Gate ${fmtMM(g.gate.width)}`, 'lm')}
+      {g.ped && lab(g.ped.center, `Door ${fmtMM(g.gate.pedestrianWidth)}`, 'lp')}
+      {handles.map(([which, q]) => (
+        <rect
+          key={which}
+          data-gate-handle={which}
+          x={q.x - r}
+          y={q.y - r}
+          width={r * 2}
+          height={r * 2}
+          rx={r * 0.3}
+          fill="#fff"
+          stroke={ACCENT}
+          strokeWidth={1.6}
+          vectorEffect={NS}
+          style={{ cursor: Math.abs(u.x) > Math.abs(u.y) ? 'ew-resize' : 'ns-resize' }}
+        />
+      ))}
     </g>
   );
 }
