@@ -54,6 +54,18 @@ function libredwg(): Promise<LibreDwg> {
 const UNIT_M: Record<number, [string, number]> = { 1: ['in', 0.0254], 2: ['ft', 0.3048], 4: ['mm', 0.001], 5: ['cm', 0.01], 6: ['m', 1] };
 
 async function handleCad(req: Request): Promise<Response> {
+  try {
+    return await openCad(req);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    // Say what LibreDWG ran into, so a failing file can be told apart from a server fault.
+    console.error('cad open', e);
+    const why = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+    throw new HttpError(422, 'unreadable', `The CAD file could not be opened (${why.slice(0, 160)}).`);
+  }
+}
+
+async function openCad(req: Request): Promise<Response> {
   const name = decodeURIComponent(req.headers.get('x-file-name') ?? 'drawing.dwg');
   const isDxf = /\.dxf$/i.test(name);
   if (!isDxf && !/\.dwg$/i.test(name)) throw new HttpError(400, 'unsupported', 'Upload a DWG or DXF file.');

@@ -3,6 +3,41 @@
 // with DYNAMIC_EXECUTION=0). Runs after `npm install`; safe to run again.
 import fs from 'node:fs';
 
+// The module also asks for 1 GB of memory up front (16384 pages), far over a Worker's 128 MB, so it
+// could not even start there. Its data and stack need under 8 MB and it grows its memory as it
+// reads, so it now starts at 16 MB.
+const wasmFile = new URL('../node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm', import.meta.url);
+if (fs.existsSync(wasmFile)) {
+  const b = fs.readFileSync(wasmFile);
+  let i = 8;
+  const leb = () => {
+    let r = 0, sh = 0, x;
+    do { x = b[i++]; r += (x & 127) * 2 ** sh; sh += 7; } while (x & 128);
+    return r;
+  };
+  while (i < b.length) {
+    const id = b[i++];
+    const end = leb() + i;
+    if (id === 5) {
+      leb(); // count
+      const flags = leb();
+      const at = i;
+      const min = leb();
+      const len = i - at;
+      const PAGES = 256;
+      if (min > PAGES) {
+        if (len < 2) throw new Error('libredwg wasm: initial memory field too short to rewrite');
+        // Same byte length, padded LEB128, so nothing after it moves.
+        for (let k = 0; k < len; k++) b[at + k] = ((PAGES >> (7 * k)) & 127) | (k < len - 1 ? 128 : 0);
+        fs.writeFileSync(wasmFile, b);
+        console.log(`Patched libredwg-web memory: ${min} → ${PAGES} initial pages${flags & 1 ? ' (grows as needed)' : ''}.`);
+      }
+      break;
+    }
+    i = end;
+  }
+}
+
 const file = new URL('../node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.js', import.meta.url);
 if (!fs.existsSync(file)) process.exit(0);
 let s = fs.readFileSync(file, 'utf8');
