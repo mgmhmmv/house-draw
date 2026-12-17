@@ -990,3 +990,9 @@ export function exportFullDrawingSetHTML(project: BuildingProject): Promise<Expo
   const safeName = safeProjectCode(project);
   return triggerDownload(`${safeName}_Full_Drawing_Set.html`, html, 'text/html');
 }
+
+export async function exportContractBoqXlsx(project: BuildingProject): Promise<ExportResult> {
+  const { contractBoqXlsx } = await import('./boqXlsx');
+  const { base64 } = await contractBoqXlsx(project);
+  return triggerDownload(`${boqName(project)}.xlsx`, base64, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', true);
+}

@@ -3,7 +3,7 @@ import { ChevronDown, Download, FileSpreadsheet, FileText } from 'lucide-react';
 import type { BOQRateConfig, BuildingProject } from '../../model/types';
 import { calculateBOQ, type BOQLineItem } from '../../engine/boqCalculator';
 import { contractBoq, contractCsv, numberedLines, rateBasis } from '../../engine/contractBoq';
-import { exportBOQToCSV, exportContractBoq, exportContractBoqPdf } from '../../export/exporters';
+import { exportBOQToCSV, exportContractBoq, exportContractBoqPdf, exportContractBoqXlsx } from '../../export/exporters';
 import { Button, cx, Menu, MenuItem, toast } from '../ui';
 import { BarList, Card, DataTable, fmt, Kpis, SheetPage } from './kit';
 
@@ -177,7 +177,7 @@ export function BoqSheet({ model, onCommit }: { model: BuildingProject; onCommit
   return view === 'contract' ? <ContractView model={model} onCommit={onCommit} tabs={tabs} /> : <TradeBoq model={model} onCommit={onCommit} tabs={tabs} />;
 }
 
-/** PDF (the contract bill, as issued) and CSV under one button. */
+/** PDF (the contract bill, as issued), Excel with live formulas, and CSV under one button. */
 function ExportMenu({ model, onCsv }: { model: BuildingProject; onCsv: () => Promise<unknown> }) {
   const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<unknown>, done: string) => {
@@ -214,10 +214,19 @@ function ExportMenu({ model, onCsv }: { model: BuildingProject; onCsv: () => Pro
             icon={<FileSpreadsheet />}
             onClick={() => {
               close();
+              run(() => exportContractBoqXlsx(model), 'BOQ Excel exported');
+            }}
+          >
+            Excel (.xlsx), contract BOQ
+          </MenuItem>
+          <MenuItem
+            icon={<FileSpreadsheet />}
+            onClick={() => {
+              close();
               run(onCsv, 'BOQ CSV exported');
             }}
           >
-            CSV, spreadsheet
+            CSV
           </MenuItem>
         </>
       )}
