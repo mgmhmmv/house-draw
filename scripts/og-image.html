@@ -1,0 +1,79 @@
+<!doctype html><html><!-- Link preview image (public/og.png). The floor plan is the 2000 sq ft single-storey template, drawn by the app itself.
+  With the dev server running (npm run dev-ui, port 5175):
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars --window-size=1200,630 --virtual-time-budget=8000 --screenshot=public/og.png http://localhost:5175/scripts/og-image.html --><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+*{margin:0;box-sizing:border-box}
+body{width:1200px;height:630px;overflow:hidden;background:#F6F5F2;font-family:Inter,sans-serif;color:#1A1917;position:relative}
+.grid{position:absolute;inset:0;background-image:linear-gradient(#E9E6DF 1px,transparent 1px),linear-gradient(90deg,#E9E6DF 1px,transparent 1px);background-size:24px 24px;opacity:.7}
+.fade{display:none}
+body .left{position:absolute;left:72px;top:64px;bottom:64px;width:470px;display:flex;flex-direction:column}
+body .brand{display:flex;align-items:center;gap:16px;font-size:30px;font-weight:600;letter-spacing:-.01em}
+body h1{margin-top:auto;font-size:50px;line-height:1.06;font-weight:700;letter-spacing:-.025em}
+body h1 span{color:#2F55D4}
+body p{margin-top:22px;font-size:22px;line-height:1.45;color:#57534C;max-width:450px}
+body .tags{margin-top:34px;display:flex;gap:10px}
+body .tags div{font:500 15px 'JetBrains Mono',monospace;color:#2F55D4;background:#EAEFFD;border-radius:999px;padding:8px 14px}
+#plan{position:absolute;right:0;top:0;width:640px;height:630px}
+#plan button,#plan div:has(> svg[aria-label^="North"]),#plan div:has(> button){display:none!important}
+</style></head><body>
+<div class="grid"></div>
+<div id="plan"></div>
+<div class="fade"></div>
+<div class="left">
+ <div class="brand"><svg width="56" height="56" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="wood" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#8F5C33"/>
+      <stop offset="0.42" stop-color="#C99460"/>
+      <stop offset="1" stop-color="#875630"/>
+    </linearGradient>
+    <linearGradient id="iron" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#A9AFB5"/>
+      <stop offset="0.38" stop-color="#6C737A"/>
+      <stop offset="1" stop-color="#363A3F"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#2A2722"/>
+      <stop offset="1" stop-color="#151412"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tile)"/>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="none" stroke="#D7B98A" stroke-opacity="0.32"/>
+  <g transform="translate(32 32) rotate(-40) scale(0.86) translate(-32 -31)">
+    <!-- handle: tapered hickory, worn wrap near the end -->
+    <path d="M29.4 22 H34.6 L35.8 52.8 Q35.9 57 32 57 Q28.1 57 28.2 52.8 Z" fill="url(#wood)"/>
+    <path d="M30.7 24.5 L30.3 54.5 M33.3 24.5 L33.7 54" stroke="#6F4422" stroke-width="0.4" opacity="0.55" fill="none"/>
+    <path d="M28.5 46.2 H35.5 M28.4 48.4 H35.6 M28.3 50.6 H35.7" stroke="#5E391C" stroke-width="0.55" opacity="0.55"/>
+    <!-- head: round striking face, octagonal neck, eye block, split curved claw -->
+    <path d="M10.6 14.6 Q10.6 12.4 12.8 12.4 H16.6 V24 H12.8 Q10.6 24 10.6 21.8 Z" fill="url(#iron)"/>
+    <path d="M16.6 14.8 L18 14.2 H26.2 V22.2 H18 L16.6 21.6 Z" fill="url(#iron)"/>
+    <path d="M26.2 12.6 Q26.2 12 26.8 12 H37.4 V24.4 H26.8 Q26.2 24.4 26.2 23.8 Z" fill="url(#iron)"/>
+    <path d="M37.4 13 Q46.4 12.2 53.2 18.9 Q54.1 19.9 52.9 20.5 Q46.8 17.7 37.4 21.6 Z" fill="url(#iron)"/>
+    <path d="M42.6 15.9 Q47.4 16.6 51.6 19.4" stroke="#24272B" stroke-width="0.85" fill="none" stroke-linecap="round"/>
+    <!-- light along the top edge -->
+    <path d="M12.2 12.9 H16.4 M18.2 14.7 H26 M27 12.5 H37.2 Q45.6 12.9 51.8 18.4" stroke="#D6DADE" stroke-width="0.5" opacity="0.6" fill="none"/>
+    <!-- age: faint patina -->
+    <circle cx="22" cy="18.8" r="0.65" fill="#B07A44" opacity="0.65"/>
+    <circle cx="33.2" cy="21.4" r="0.55" fill="#B07A44" opacity="0.55"/>
+    <circle cx="13.6" cy="20.6" r="0.5" fill="#B07A44" opacity="0.55"/>
+  </g>
+</svg> Maavadiyaa</div>
+ <h1>Design, document and <span>cost</span> buildings in one place.</h1>
+ <p>Plans, elevations, MEP and a priced bill of quantities, drafted in seconds by an AI architect.</p>
+ <div class="tags"><div>PLANS</div><div>3D</div><div>STRUCTURE</div><div>BOQ</div></div>
+</div>
+<script type="module">
+import '/src/index.css';
+import { createElement, createRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { PlanCanvas } from '/src/app/drawing/plan/PlanCanvas';
+import { templateById } from '/src/app/lib/templates';
+const m = templateById('m2000-1').create();
+delete m.site; // the house alone, no plot boundary
+const noop = () => {};
+createRoot(document.getElementById('plan')).render(
+  createElement(PlanCanvas, { model: m, sheet: 'A-101', levelIndex: 0, tool: 'select', selectedId: null, onSelect: noop, onCommit: noop, sketchStrokes: [], onAddSketchStroke: noop, traceImageUrl: null, traceOpacity: 0.5, svgRef: createRef() })
+);
+</script>
+</body></html>
