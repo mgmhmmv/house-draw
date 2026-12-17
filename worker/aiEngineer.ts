@@ -10,6 +10,11 @@ import { normalizeDesign, ruleChecks, type DesignForChecks } from './aiProject';
 
 const MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5-5'];
 
+/** Added when the layout was redrawn from the client's existing drawing. */
+const EXISTING = `
+
+THIS IS AN EXISTING DESIGN, redrawn from the client's own drawings: the plan, its size and its place on the plot are fixed. Do not ask to move, shrink or rearrange rooms or walls, or to change setbacks. Solve what you find with structure: strap or combined footings for edge columns on the boundary, deeper or wider beams, extra columns inside walls, transfer beams, a raft. Ask for a change to the plan only when no structural answer exists, and say so plainly. Approve when the frame can be made to work.`;
+
 const SYSTEM = `You are the structural engineer of a small Maldivian practice, reviewing the architect's proposed house layout before it is drawn. You and the architect work as a team: the architect owns the plan and the client's brief; you own structural soundness, buildability and cost of the frame.
 
 The app's structural engine has already designed the frame for this layout to BS 8110-1:1997 (C25 concrete, fy 460, residential loads 1.5 kPa, as in the practice's approved sets): beams, slabs, columns and footings. Its results are given to you as ENGINE FACTS. They are the only numbers you may rely on. Never size a member, invent a load or quote a figure that is not in the facts or the layout. Your job is to say what in the LAYOUT should change so the frame works well, and why, using those numbers.
@@ -55,7 +60,7 @@ const TOOL = {
 export async function handleAiEngineer(env: Env, req: Request): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (!env.ANTHROPIC_API_KEY) return json({ ok: false, error: 'NO_CLAUDE_KEY' }, { status: 503 });
-  const body = await readJson<{ design?: DesignForChecks & { name?: string; summary?: string }; facts?: string; history?: string; brief?: string; round?: number }>(req, 512 * 1024);
+  const body = await readJson<{ design?: DesignForChecks & { name?: string; summary?: string }; facts?: string; history?: string; brief?: string; round?: number; existing?: boolean }>(req, 512 * 1024);
   normalizeDesign(body.design as unknown as Record<string, unknown>);
   if (!Array.isArray(body.design?.floors) || !body.design.floors.length) throw new HttpError(400, 'no_design');
   const layout = body.design.floors
@@ -81,7 +86,7 @@ export async function handleAiEngineer(env: Env, req: Request): Promise<Response
     const resp = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model, max_tokens: 6000, output_config: { effort: 'low' }, system: SYSTEM, tools: [TOOL], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model, max_tokens: 6000, output_config: { effort: 'low' }, system: body.existing ? SYSTEM + EXISTING : SYSTEM, tools: [TOOL], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content }] }),
     });
     if (resp.ok) {
       const data = (await resp.json()) as { stop_reason?: string; content?: { type: string; input?: Record<string, unknown> }[] };

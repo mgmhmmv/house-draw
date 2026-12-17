@@ -10,8 +10,12 @@ import { ClientDialog } from './IsleposPages';
  * isn't there, "Add …" opens the new-client form on top, and saving drops them straight back
  * into this field.
  */
-export function ClientPicker({ value, onChange, autoFocus }: { value: IsleCustomer | null; onChange: (c: IsleCustomer | null) => void; autoFocus?: boolean }) {
-  const [query, setQuery] = useState('');
+export function ClientPicker({ value, onChange, autoFocus, initialQuery }: { value: IsleCustomer | null; onChange: (c: IsleCustomer | null) => void; autoFocus?: boolean; initialQuery?: string }) {
+  const [query, setQuery] = useState(initialQuery ?? '');
+  // A name found elsewhere (e.g. on an uploaded drawing) is put in the search box to look up.
+  useEffect(() => {
+    if (initialQuery) setQuery(initialQuery);
+  }, [initialQuery]);
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<IsleCustomer[] | null>(null);
   const [active, setActive] = useState(0);

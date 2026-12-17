@@ -1,0 +1,182 @@
+/**
+ * An existing drawing (PDF, DWG or DXF) turned into what the AI architect reads: the PDF itself,
+ * or the floor plans cut out of the CAD file as images with the text found in each. The drawing
+ * is read first for what it is and for the project and client details in its title block.
+ */
+import { ATOLL_NAMES } from './maldivesLocations';
+
+export interface DrawingRead {
+  summary: string;
+  project_name?: string;
+  client?: string;
+  phone?: string;
+  street?: string;
+  atoll?: string;
+  island?: string;
+  plot?: string;
+  floors: { name: string; region?: number; page?: number }[];
+  site_plan?: { region?: number; page?: number };
+}
+
+/** What goes to the architect with every request. */
+export interface DrawingPayload {
+  pdf?: string;
+  images?: { label: string; data: string }[];
+  notes?: string;
+}
+
+export interface Drawing {
+  name: string;
+  kind: 'pdf' | 'cad';
+  read: DrawingRead;
+  payload: DrawingPayload;
+  /** Images to show the user what was found (CAD plans as cut out). */
+  previews: { label: string; src: string }[];
+}
+
+interface CadText {
+  t: string;
+  x: number;
+  y: number;
+  h: number;
+}
+interface CadRegion {
+  id: number;
+  bbox: [number, number, number, number];
+  n: number;
+  texts: CadText[];
+}
+
+export const PDF_MAX = 20 * 1024 * 1024;
+const CAD_MAX = 60 * 1024 * 1024;
+/** Claude reads images up to about this many pixels on the long side without shrinking them. */
+const IMG_PX = 1568;
+
+const errorOf = async (r: Response, fallback: string) => {
+  const j = await r.json().catch(() => null);
+  if (j?.error === 'NO_CLAUDE_KEY') return 'AI is not set up on this server.';
+  return (typeof j?.message === 'string' && j.message !== 'Something went wrong.' && j.message) || (typeof j?.error === 'string' && j.error.length < 200 && !/_/.test(j.error) && j.error) || fallback;
+};
+
+function base64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function read(body: Record<string, unknown>): Promise<DrawingRead> {
+  const r = await fetch('/api/drawing/read', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, atolls: ATOLL_NAMES }) });
+  const j = await r.json().catch(() => ({ ok: false }));
+  if (!j.ok) throw new Error(j.error === 'NO_CLAUDE_KEY' ? 'AI is not set up on this server.' : typeof j.error === 'string' && j.error.length < 200 && !/_/.test(j.error) ? j.error : 'The drawing could not be read.');
+  const d = j.read as DrawingRead;
+  d.floors = Array.isArray(d.floors) ? d.floors : [];
+  return d;
+}
+
+/** One part of the CAD drawing as a PNG (light lines on black, as in CAD). */
+async function renderRegion(svg: string, bbox: CadRegion['bbox']): Promise<{ data: string; w: number; h: number; box: CadRegion['bbox'] }> {
+  const pad = Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 0.02;
+  const box: CadRegion['bbox'] = [bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad];
+  const bw = box[2] - box[0], bh = box[3] - box[1];
+  const k = IMG_PX / Math.max(bw, bh);
+  const w = Math.max(1, Math.round(bw * k)), h = Math.max(1, Math.round(bh * k));
+  // The SVG has y flipped (svg y = −drawing y); show just this box, with hairlines at any zoom.
+  const head = svg.slice(0, 2000)
+    .replace(/viewBox="[^"]*"/, `viewBox="${box[0]} ${-box[3]} ${bw} ${bh}"`)
+    .replace(/width="[^"]*"/, `width="${w}"`)
+    .replace(/height="[^"]*"/, `height="${h}"`)
+    .replace(/preserveAspectRatio="[^"]*"/, 'preserveAspectRatio="none"');
+  const open = head.indexOf('>', head.indexOf('<svg')) + 1;
+  const src = head.slice(0, open) + '<style>*{vector-effect:non-scaling-stroke;stroke-width:1px}</style>' + head.slice(open) + svg.slice(2000);
+  const url = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise<void>((ok, fail) => {
+      img.onload = () => ok();
+      img.onerror = () => fail(new Error('The drawing could not be drawn.'));
+      img.src = url;
+    });
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, w, h);
+    g.drawImage(img, 0, 0, w, h);
+    return { data: c.toDataURL('image/png').split(',')[1], w, h, box };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+const fmt = (v: number) => (Math.round(v * 100) / 100).toString();
+
+export async function readDrawing(file: File, phase: (s: string) => void): Promise<Drawing> {
+  const name = file.name;
+  if (/\.pdf$/i.test(name) || file.type === 'application/pdf') {
+    if (file.size > PDF_MAX) throw new Error('The PDF is larger than 20 MB. Upload only the architectural sheets.');
+    phase('Reading the drawing…');
+    const pdf = base64(await file.arrayBuffer());
+    const r = await read({ pdf, name });
+    return { name, kind: 'pdf', read: r, payload: { pdf, notes: r.floors.length ? `Floor plans: ${r.floors.map((f) => `${f.name}${f.page ? ` (page ${f.page})` : ''}`).join('; ')}.` : '' }, previews: [] };
+  }
+  if (!/\.(dwg|dxf)$/i.test(name)) throw new Error('Upload a PDF, DWG or DXF file.');
+  if (file.size > CAD_MAX) throw new Error('The CAD file is larger than 60 MB.');
+  phase('Opening the CAD file…');
+  const r = await fetch('/api/drawing/cad', { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name) }, body: file });
+  if (!r.ok) throw new Error(await errorOf(r, 'The CAD file could not be opened.'));
+  const cad = (await r.json()) as { units: string; unitToM: number | null; regions: CadRegion[]; svg: string };
+  if (!cad.regions.length) throw new Error('No drawing was found in this file.');
+  // Assume millimetres when the file does not say: Maldivian drawings are drawn in mm.
+  const toM = cad.unitToM ?? 0.001;
+  const units = cad.unitToM ? cad.units : 'unknown (probably mm)';
+
+  phase('Finding the plans and client details…');
+  let budget = 60000;
+  const list = cad.regions
+    .map((g) => {
+      const size = `${fmt((g.bbox[2] - g.bbox[0]) * toM)} × ${fmt((g.bbox[3] - g.bbox[1]) * toM)} m`;
+      // The tallest text, in reading order with positions, so a label ("CLIENT") pairs with the value under or beside it.
+      const texts = g.texts
+        .filter((t) => !t.t.startsWith('DIM '))
+        .slice(0, 80)
+        .sort((a, b) => b.y - a.y || a.x - b.x)
+        .map((t) => `${JSON.stringify(t.t)}@${fmt((t.x - g.bbox[0]) * toM)},${fmt((t.y - g.bbox[1]) * toM)}`)
+        .join(' ');
+      return `REGION ${g.id}: ${size}, ${g.n} items. Text ("text"@x,y in m from the region's bottom-left): ${texts || '(none)'}`;
+    })
+    .filter((line) => (budget -= line.length) > 0)
+    .join('\n');
+  const rd = await read({ regions: list, units, name });
+
+  // Cut out each floor plan (and the site plan) as an image, with the text found in it.
+  const byId = new Map(cad.regions.map((g) => [g.id, g]));
+  const wanted: { label: string; g: CadRegion }[] = [];
+  for (const f of rd.floors) {
+    const g = f.region != null ? byId.get(Number(f.region)) : undefined;
+    if (g && !wanted.some((w) => w.g === g)) wanted.push({ label: f.name, g });
+  }
+  const site = rd.site_plan?.region != null ? byId.get(Number(rd.site_plan.region)) : undefined;
+  if (site && !wanted.some((w) => w.g === site)) wanted.push({ label: 'Site plan', g: site });
+  if (!wanted.length && cad.regions.length === 1) wanted.push({ label: 'Plan', g: cad.regions[0] });
+  if (!wanted.length) throw new Error('No floor plan was found in this file. Upload the plans as a PDF instead.');
+
+  const images: DrawingPayload['images'] = [];
+  const previews: Drawing['previews'] = [];
+  const notes: string[] = [`Drawing units: ${units}. 1 unit = ${toM} m.`];
+  for (const [i, w] of wanted.slice(0, 6).entries()) {
+    phase(`Cutting out ${w.label.toLowerCase()}…`);
+    const im = await renderRegion(cad.svg, w.g.bbox);
+    images.push({ label: w.label, data: im.data });
+    previews.push({ label: w.label, src: `data:image/png;base64,${im.data}` });
+    const [bx0, by0, bx1, by1] = im.box;
+    const texts = w.g.texts
+      .slice(0, 400)
+      .map((t) => `${JSON.stringify(t.t)} at (${fmt((t.x - bx0) * toM)}, ${fmt((t.y - by0) * toM)})`)
+      .join('; ');
+    notes.push(`Image ${i + 1} (${w.label}): ${im.w} × ${im.h} px covering ${fmt((bx1 - bx0) * toM)} × ${fmt((by1 - by0) * toM)} m, so 1 m = ${fmt(im.w / ((bx1 - bx0) * toM))} px. Text in it, at metres from its left and bottom edges: ${texts || '(none)'}`);
+  }
+  return { name, kind: 'cad', read: rd, payload: { images, notes: notes.join('\n\n') }, previews };
+}

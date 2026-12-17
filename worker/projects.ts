@@ -1,4 +1,4 @@
-import type { User } from './auth';
+import { isAdmin, type User } from './auth';
 import { Env, HttpError, json, newId, now, publicOrigin, readJson, str } from './http';
 import { handleProjectBilling } from './islepos';
 
@@ -22,6 +22,9 @@ interface ProjectRow {
   cover_at: number | null;
   share_token: string | null;
   islepos_token?: string | null;
+  owner_id?: string;
+  owner_name?: string | null;
+  owner_email?: string | null;
 }
 
 const modelKey = (id: string) => `projects/${id}/model.json`;
@@ -38,7 +41,7 @@ async function snapshot(env: Env, id: string, v: number, text: string, summary: 
     .run();
 }
 
-function toProject(row: ProjectRow) {
+function toProject(row: ProjectRow, me?: User) {
   let summary: unknown = {};
   try {
     summary = JSON.parse(row.summary);
@@ -58,6 +61,8 @@ function toProject(row: ProjectRow) {
     shareToken: row.share_token ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    // Set when the admin sees someone else's project.
+    owner: me && row.owner_id && row.owner_id !== me.id ? { name: row.owner_name ?? '', email: row.owner_email ?? '' } : undefined,
   };
 }
 
@@ -89,7 +94,10 @@ async function ensureShare(env: Env, row: ProjectRow): Promise<ProjectRow> {
 }
 
 async function ownedProject(env: Env, user: User, id: string): Promise<ProjectRow> {
-  const row = await env.DB.prepare('SELECT * FROM projects WHERE id = ? AND owner_id = ?').bind(id, user.id).first<ProjectRow>();
+  // The admin can open any user's project; everyone else only their own.
+  const row = isAdmin(env, user)
+    ? await env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(id).first<ProjectRow>()
+    : await env.DB.prepare('SELECT * FROM projects WHERE id = ? AND owner_id = ?').bind(id, user.id).first<ProjectRow>();
   if (!row) throw new HttpError(404, 'project_not_found');
   return row;
 }
@@ -101,12 +109,15 @@ export async function handleProjects(env: Env, req: Request, user: User, path: s
 
   // GET /api/projects
   if (!id && req.method === 'GET') {
-    const { results } = await env.DB.prepare(
-      'SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 500'
-    )
-      .bind(user.id)
-      .all<ProjectRow>();
-    return json({ projects: results.map(toProject) });
+    // The admin sees every user's projects, each marked with who it belongs to.
+    const { results } = isAdmin(env, user)
+      ? await env.DB.prepare(
+          'SELECT p.*, u.name AS owner_name, u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id = p.owner_id ORDER BY p.updated_at DESC LIMIT 1000'
+        ).all<ProjectRow>()
+      : await env.DB.prepare('SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 500')
+          .bind(user.id)
+          .all<ProjectRow>();
+    return json({ projects: results.map((r) => toProject(r, user)) });
   }
 
   // POST /api/projects  { name, client, location, template, summary, model }

@@ -49,6 +49,8 @@ export interface Project {
   coverAt: number | null;
   /** Token of the public 3D view link (/v/<token>); every project has one. */
   shareToken?: string | null;
+  /** Set when the admin sees another user's project. */
+  owner?: { name: string; email: string };
 }
 
 /** The public 3D view link for a project. */

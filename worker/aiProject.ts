@@ -375,9 +375,25 @@ export function normalizeDesign(input: Record<string, unknown> | undefined): voi
   if (Array.isArray(floors)) for (const f of floors) if (typeof f?.rooms === 'string') try { f.rooms = JSON.parse(f.rooms as string); } catch { /* reported by the checks */ }
 }
 
-type Msg = { role: 'user' | 'assistant'; content: string };
+type Msg = { role: 'user' | 'assistant'; content: string | unknown[] };
 
-async function callClaude(env: Env, messages: Msg[]) {
+/** A drawing the user uploaded: the PDF itself, or plan images cut from a CAD file with their text. */
+interface DrawingIn {
+  pdf?: string;
+  images?: { label: string; data: string }[];
+  notes?: string;
+}
+
+const FROM_DRAWING = `
+
+FROM AN EXISTING DRAWING: the user attached a drawing (PDF pages, or plan images cut from their CAD file with the text found in each). Your job is to REDRAW that building as this project, not to design a new one.
+- Read the floor plans closely: overall dimensions, the grid and dimension strings, every room with its name and size, wall positions, doors, windows, the stair, and each floor. Read the site plan for the plot size, setbacks and the street side.
+- Reproduce the layout as faithfully as design_house allows: same rooms, same sizes and positions (to 0.1 m), same floors, same roof type. Round to the drawing's own dimensions. Where a room is not a rectangle, use the rectangle that best fits it and say so in assumptions.
+- For CAD images the notes give each image's extent in metres and the text found in it with positions (metres from the image's left and bottom edges); dimension values (DIM) are in the drawing's units. Trust dimensions over measuring the picture.
+- Do not "improve" the plan. The rule checks are reported, not enforced: an existing design may differ from the reference set. Mention real problems you notice in the planning note.
+- Only call ask_clarification if a floor plan cannot be read at all. The user's own text, if any, says what to change from the drawing.`
+
+async function callClaude(env: Env, messages: Msg[], system = SYSTEM) {
   let lastStatus = 502;
   let lastError = 'Claude request failed';
   for (const model of MODELS) {
@@ -385,7 +401,7 @@ async function callClaude(env: Env, messages: Msg[]) {
       method: 'POST',
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY!, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       // Medium effort: enough thought for a sound layout without spending the output on it.
-      body: JSON.stringify({ model, max_tokens: 32000, stream: true, output_config: { effort: 'medium' }, system: SYSTEM, tools: TOOLS, tool_choice: { type: 'auto' }, messages }),
+      body: JSON.stringify({ model, max_tokens: 32000, stream: true, output_config: { effort: 'medium' }, system, tools: TOOLS, tool_choice: { type: 'auto' }, messages }),
     });
     if (resp.ok) {
       const data = await readClaudeStream(resp);
@@ -405,12 +421,12 @@ async function callClaude(env: Env, messages: Msg[]) {
 export async function handleAiProject(env: Env, req: Request): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   if (!env.ANTHROPIC_API_KEY) return json({ ok: false, error: 'NO_CLAUDE_KEY' }, { status: 503 });
-  const body = await readJson<{ known?: Record<string, string>; turns?: { role: 'user' | 'assistant'; text: string }[] }>(req, 512 * 1024);
+  const body = await readJson<{ known?: Record<string, string>; turns?: { role: 'user' | 'assistant'; text: string }[]; drawing?: DrawingIn }>(req, 30 * 1024 * 1024);
   // A design can take minutes: answer at once and keep the browser's connection alive meanwhile.
   return keepAliveJson(() => designFrom(env, body));
 }
 
-async function designFrom(env: Env, body: { known?: Record<string, string>; turns?: { role: 'user' | 'assistant'; text: string }[] }): Promise<Response> {
+async function designFrom(env: Env, body: { known?: Record<string, string>; turns?: { role: 'user' | 'assistant'; text: string }[]; drawing?: DrawingIn }): Promise<Response> {
   const turns = (Array.isArray(body.turns) ? body.turns : [])
     .filter((t) => (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string' && t.text.trim())
     .slice(-12)
@@ -427,10 +443,26 @@ async function designFrom(env: Env, body: { known?: Record<string, string>; turn
     if (last && last.role === t.role) last.content += `\n\n${content}`;
     else messages.push({ role: t.role, content });
   }
+  // An uploaded drawing goes in front of the first message, marked for caching: every revision
+  // round sends it again.
+  const drawing = body.drawing?.pdf || body.drawing?.images?.length ? body.drawing : undefined;
+  if (drawing) {
+    const blocks: Record<string, unknown>[] = [];
+    if (drawing.pdf) blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: drawing.pdf } });
+    for (const [i, im] of (drawing.images ?? []).slice(0, 6).entries()) {
+      blocks.push({ type: 'text', text: `Image ${i + 1}: ${String(im.label).slice(0, 120)}` });
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: im.data } });
+    }
+    blocks[blocks.length - 1].cache_control = { type: 'ephemeral' };
+    if (drawing.notes) blocks.push({ type: 'text', text: `DRAWING NOTES:\n${String(drawing.notes).slice(0, 60000)}` });
+    blocks.push({ type: 'text', text: String(messages[0].content) });
+    messages[0] = { role: 'user', content: blocks };
+  }
+  const system = drawing ? SYSTEM + FROM_DRAWING : SYSTEM;
 
   // What the user asked for holds whatever the model says about it.
   const everyBath = wantsAttachedBaths(turns.filter((t) => t.role === 'user').map((t) => t.content).join('. ') + `. ${known}`);
-  let res = await callClaude(env, messages);
+  let res = await callClaude(env, messages, system);
   if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status >= 500 ? 502 : res.status });
   // Two rounds of self-correction if the layout does not hold together.
   for (let attempt = 0; attempt < 3 && res.ok && res.call?.name === 'design_house'; attempt++) {
@@ -438,7 +470,8 @@ async function designFrom(env: Env, body: { known?: Record<string, string>; turn
     if (everyBath && res.call.input) res.call.input.attached_baths = 'all';
     const problems = checkDesign(res.call.input as unknown as DesignIn);
     // Rooms without an outside wall cannot be ventilated, and a stair that does not stack cannot be built: send those back too.
-    for (const c of ruleChecks(res.call.input as unknown as DesignIn)) if (c.ok === false && /outside wall|Stair/.test(c.rule)) problems.push(`${c.rule}: ${c.value}.`);
+    // (Not for a redrawn drawing: it keeps the design as drawn.)
+    if (!drawing) for (const c of ruleChecks(res.call.input as unknown as DesignIn)) if (c.ok === false && /outside wall|Stair/.test(c.rule)) problems.push(`${c.rule}: ${c.value}.`);
     if (!problems.length) break;
     if (attempt === 2) {
       return json({ ok: true, kind: 'design', design: res.call.input, warnings: problems, checks: ruleChecks(res.call.input as unknown as DesignIn), modelUsed: res.model });
@@ -448,7 +481,7 @@ async function designFrom(env: Env, body: { known?: Record<string, string>; turn
       { role: 'assistant', content: `Proposed design:\n${JSON.stringify(res.call.input).slice(0, 12000)}` },
       { role: 'user', content: `The layout has these problems; fix them and call design_house again with the full corrected design. Write the planning note and planning lists for the final design as if new, without mentioning revisions or earlier versions:\n- ${problems.join('\n- ')}` },
     ];
-    res = await callClaude(env, retry);
+    res = await callClaude(env, retry, system);
     if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status >= 500 ? 502 : res.status });
   }
   if (!res.ok) return json({ ok: false, error: 'failed' }, { status: 502 });

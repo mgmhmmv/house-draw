@@ -1,5 +1,6 @@
 import { handleAi, handleAsset, handleAssist } from './ai';
 import { handleAiProject } from './aiProject';
+import { handleDrawing } from './drawing';
 import { handleAiEngineer } from './aiEngineer';
 import { handleAiReview } from './aiReview';
 import { handleAssets } from './assets';
@@ -64,6 +65,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (path === '/api/ai/review') return await handleAiReview(env, req);
     if (path === '/api/ai/project') return await handleAiProject(env, req);
     if (path === '/api/ai/engineer') return await handleAiEngineer(env, req);
+    if (path.startsWith('/api/drawing/')) return await handleDrawing(env, req, path);
     if (path === '/api/settings') return await handleSettings(env, req, user);
     if (path === '/api/maps/config') return handleMaps(env, req);
     if (path === '/api/islands/at') return await handleIslands(env, req);

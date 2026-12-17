@@ -25,6 +25,9 @@ export function ProjectsPage({ onNewProject }: { onNewProject: () => void }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [filter, setFilter] = useState<Filter>('active');
   const [query, setQuery] = useState('');
+  // The admin sees every user's projects; this narrows them to their own.
+  const [whose, setWhose] = useState<'all' | 'mine'>('all');
+  const others = (projects ?? []).some((p) => p.owner);
   const [view, setView] = useState<'grid' | 'list'>(() => (localStorage.getItem('as_projects_view') as 'grid' | 'list') || 'grid');
   const [confirmDelete, setConfirmDelete] = useState<Project | null>(null);
 
@@ -56,11 +59,12 @@ export function ProjectsPage({ onNewProject }: { onNewProject: () => void }) {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (projects ?? []).filter((p) => {
+      if (whose === 'mine' && p.owner) return false;
       if (filter === 'active' && (p.status === 'archived' || p.status === 'done')) return false;
       if (filter !== 'active' && filter !== 'all' && p.status !== filter) return false;
-      return !q || `${p.name} ${p.client} ${p.location}`.toLowerCase().includes(q);
+      return !q || `${p.name} ${p.client} ${p.location} ${p.owner?.name ?? ''}`.toLowerCase().includes(q);
     });
-  }, [projects, filter, query]);
+  }, [projects, filter, query, whose]);
 
   const setStatus = async (p: Project, status: ProjectStatus) => {
     const { project } = await api.updateProject(p.id, { status });
@@ -84,6 +88,15 @@ export function ProjectsPage({ onNewProject }: { onNewProject: () => void }) {
         <div>
           <p className="text-sm text-ink-3">{greeting()}{firstName ? `, ${firstName}` : ''}</p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-tight sm:text-[32px]">Projects</h1>
+          {others && (
+            <div className="mt-3 inline-flex rounded-full border border-line p-0.5 text-[13px]">
+              {(['all', 'mine'] as const).map((w) => (
+                <button key={w} onClick={() => setWhose(w)} className={cx('rounded-full px-3 py-1', whose === w ? 'bg-ink text-page' : 'text-ink-2 hover:bg-sunken')}>
+                  {w === 'all' ? 'All users' : 'Mine'}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <div className="hidden lg:block">
           <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={onNewProject}>
@@ -296,6 +309,7 @@ function ProjectCard(props: RowProps) {
             </span>
           )}
         </div>
+        {p.owner && <div className="mt-1.5 truncate text-[12px] text-accent" title={p.owner.email}>By {p.owner.name || p.owner.email}</div>}
         <div className="mt-auto flex items-center justify-between pt-4 text-2xs text-ink-3">
           <span className="font-mono">{facts(p).join(' · ') || 'Empty site'}</span>
           <span>Edited {timeAgo(p.updatedAt)}</span>
@@ -314,7 +328,7 @@ function ProjectRow(props: RowProps) {
       </div>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{p.name}</div>
-        <div className="truncate text-[13px] text-ink-3">{[p.client, p.location].filter(Boolean).join(' · ') || '—'}</div>
+        <div className="truncate text-[13px] text-ink-3">{[p.client, p.location, p.owner && `by ${p.owner.name || p.owner.email}`].filter(Boolean).join(' · ') || '—'}</div>
       </div>
       <span className="hidden w-40 font-mono text-2xs text-ink-3 md:block">{facts(p).join(' · ')}</span>
       <span className="hidden w-32 sm:block">

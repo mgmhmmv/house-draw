@@ -4,6 +4,7 @@ import { Button, cx, Spinner } from '../ui';
 import { buildFromDesign, type AiDesign } from '../lib/buildFromDesign';
 import { engineerFacts } from '../lib/engineerFacts';
 import { ROOM_TINT } from '../drawing/style';
+import type { DrawingPayload } from '../lib/drawingInput';
 
 interface Question {
   id: string;
@@ -32,7 +33,7 @@ const ROUNDS = 3;
  * New project from a description: the AI architect reasons about the brief, asks for what it
  * cannot design without (plot, floors, bedrooms), then proposes a layout to build or refine.
  */
-export function AiProjectDesigner({ known, onBuild, building }: { known: Record<string, string>; onBuild: (d: AiDesign) => void; building: boolean }) {
+export function AiProjectDesigner({ known, onBuild, building, drawing }: { known: Record<string, string>; onBuild: (d: AiDesign) => void; building: boolean; drawing?: DrawingPayload }) {
   const [brief, setBrief] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -48,7 +49,7 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
   const [phase, setPhase] = useState('');
 
   const architect = async (next: Turn[]) => {
-    const r = await fetch('/api/ai/project', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ known, turns: next }) });
+    const r = await fetch('/api/ai/project', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ known, turns: next, drawing }) });
     const j = await r.json().catch(() => ({ ok: false, error: 'The architect did not reply.' }));
     if (!j.ok) throw new Error(j.error === 'NO_CLAUDE_KEY' ? 'AI is not set up on this server.' : typeof j.error === 'string' && j.error.length < 200 ? j.error : 'The architect could not answer. Try again.');
     return j;
@@ -72,7 +73,7 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
       } catch (e) {
         facts = `The engine could not build this layout: ${e instanceof Error ? e.message : 'unknown error'}.`;
       }
-      const r = await fetch('/api/ai/engineer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ design: cur.design, facts, brief, history: log.join('\n\n'), round }) });
+      const r = await fetch('/api/ai/engineer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ design: cur.design, facts, brief, history: log.join('\n\n'), round, existing: !!drawing }) });
       const j = await r.json().catch(() => ({ ok: false }));
       if (!j.ok) {
         setError('The engineer could not review this design; you can still build it.');
@@ -85,7 +86,7 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
       log.push(`Engineer, round ${round} (${rv.verdict}): ${rv.summary}\n${rv.items.map((i) => `- [${i.severity.toUpperCase()}] ${i.topic}: ${i.finding} → ${i.request}`).join('\n')}`);
       if (rv.verdict === 'approve' || !rv.items.length || round === ROUNDS) break;
       setPhase(`Architect revising for the engineer (round ${round})…`);
-      const ask: Turn = { role: 'user', text: `STRUCTURAL ENGINEER'S REVIEW, round ${round}:\n${rv.summary}\n${rv.items.map((i) => `- [${i.severity.toUpperCase()}] ${i.topic}: ${i.finding} Request: ${i.request}`).join('\n')}\n\nRevise the design for the engineer and answer every item in planning.engineer.` };
+      const ask: Turn = { role: 'user', text: `STRUCTURAL ENGINEER'S REVIEW, round ${round}:\n${rv.summary}\n${rv.items.map((i) => `- [${i.severity.toUpperCase()}] ${i.topic}: ${i.finding} Request: ${i.request}`).join('\n')}\n\n${drawing ? 'This is the client\'s existing design: keep the plan exactly as drawn and answer each item with the structural solution, changing the layout only where the engineer says no structural answer exists.' : 'Revise the design for the engineer'} and answer every item in planning.engineer.` };
       const next = [...turnsNow, ask];
       const a = await architect(next);
       if (a.kind !== 'design') break;
@@ -133,7 +134,10 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
     }
   };
 
-  const start = () => brief.trim() && send([{ role: 'user', text: brief.trim() }]);
+  const start = () => {
+    if (drawing) return send([{ role: 'user', text: brief.trim() ? `Redraw the attached drawing as this project, with these changes: ${brief.trim()}` : 'Redraw the attached drawing as this project.' }]);
+    if (brief.trim()) void send([{ role: 'user', text: brief.trim() }]);
+  };
   const answer = () => {
     if (!ask) return;
     const text = ask.questions.map((q) => `${q.question}\n→ ${answers[q.id]?.trim() || 'You decide.'}`).join('\n\n');
@@ -149,15 +153,15 @@ export function AiProjectDesigner({ known, onBuild, building }: { known: Record<
           onChange={(e) => setBrief(e.target.value)}
           rows={4}
           autoFocus
-          placeholder="Describe the house: who it's for, plot size, floors, bedrooms, must-haves… e.g. 'Two-storey, 4 bedrooms each with a bath, 12 × 18 m plot in Hulhumalé, prayer room and a big kitchen.'"
+          placeholder={drawing ? 'Anything to change from the drawing? (optional) e.g. "Add a bedroom on the first floor."' : "Describe the house: who it's for, plot size, floors, bedrooms, must-haves… e.g. 'Two-storey, 4 bedrooms each with a bath, 12 × 18 m plot in Hulhumalé, prayer room and a big kitchen.'"}
           className="w-full resize-none rounded-[12px] border border-line bg-surface px-3.5 py-3 text-[15px] leading-relaxed outline-none placeholder:text-ink-3 focus:border-accent"
           onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && start()}
         />
         {error && <p className="text-[13px] text-danger">{error}</p>}
         <div className="flex items-center justify-between gap-3">
-          <p className="text-2xs text-ink-3">The architect asks if it needs the plot size, floors or bedrooms, then designs.</p>
-          <Button variant="primary" loading={busy} onClick={start} disabled={!brief.trim()}>
-            <Sparkles className="h-4 w-4" /> Design it
+          <p className="text-2xs text-ink-3">{drawing ? 'The architect redraws the plans as a model; the engineer then checks the structure.' : 'The architect asks if it needs the plot size, floors or bedrooms, then designs.'}</p>
+          <Button variant="primary" loading={busy} onClick={start} disabled={!drawing && !brief.trim()}>
+            <Sparkles className="h-4 w-4" /> {drawing ? 'Draw it' : 'Design it'}
           </Button>
         </div>
         {busy && <Working />}

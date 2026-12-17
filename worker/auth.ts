@@ -42,6 +42,11 @@ function allowed(env: Env): Set<string> {
   );
 }
 
+/** The studio owner (on the Google allowlist): the admin, who sees every user's projects. */
+export function isAdmin(env: Env, user: User): boolean {
+  return allowed(env).has(user.email.toLowerCase());
+}
+
 const isHttps = (req: Request) => new URL(req.url).protocol === 'https:';
 
 function cookie(req: Request, name: string, value: string, maxAgeSec: number, path = '/'): string {

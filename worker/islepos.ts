@@ -5,7 +5,7 @@
  * The key never reaches the browser; the browser talks to /api/islepos/* and this Worker adds
  * the Authorization header. Only the routes ArchStudio needs are forwarded.
  */
-import type { User } from './auth';
+import { isAdmin, type User } from './auth';
 import { Env, HttpError, json, newId, now, readJson, str } from './http';
 
 const BASE = {
@@ -184,9 +184,9 @@ export async function handleProjectBilling(env: Env, req: Request, projectId: st
 export async function handleClient(env: Env, user: User, customerId: string): Promise<Response> {
   const { results: projects } = await env.DB.prepare(
     `SELECT id, name, location, status, summary, cover_at, updated_at FROM projects
-     WHERE owner_id = ? AND islepos_customer_id = ? ORDER BY updated_at DESC`
+     WHERE (owner_id = ? OR ?) AND islepos_customer_id = ? ORDER BY updated_at DESC`
   )
-    .bind(user.id, customerId)
+    .bind(user.id, isAdmin(env, user) ? 1 : 0, customerId)
     .all<Record<string, unknown>>();
   const ids = projects.map((p) => p.id as string);
   let documents: Record<string, unknown>[] = [];
