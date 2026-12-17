@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { FolderKanban, LayoutTemplate, LogOut, Moon, Plus, Settings, Sun, Users } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { useTheme } from '../lib/hooks';
@@ -15,6 +15,9 @@ const NAV = [
 /** The frame around every page except the drawing workspace. */
 export function AppShell({ children, onNewProject }: { children: ReactNode; onNewProject: () => void }) {
   const { path } = useRouter();
+  // Past the page's own large title, the top bar takes the page name and a divider.
+  const [scrolled, setScrolled] = useState(false);
+  const page = NAV.find((n) => (n.to === '/' ? path === '/' : path.startsWith(n.to)))?.label;
 
   return (
     <div className="flex h-screen-safe overflow-hidden">
@@ -52,11 +55,37 @@ export function AppShell({ children, onNewProject }: { children: ReactNode; onNe
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+      <div
+        className="flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+        onScroll={(e) => {
+          const on = e.currentTarget.scrollTop > 72;
+          if (on !== scrolled) setScrolled(on);
+        }}
+      >
         {/* Mobile top bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-page/90 px-4 backdrop-blur lg:hidden">
-          <Logo size={26} />
-          <AccountMenu placement="topbar" />
+        <header
+          className={cx(
+            'pt-safe sticky top-0 z-30 border-b backdrop-blur-xl transition-colors duration-200 lg:hidden',
+            scrolled ? 'border-line bg-page/85' : 'border-transparent bg-page'
+          )}
+        >
+          <div className="relative flex h-14 items-center justify-between px-4">
+            <span className={cx('transition-opacity duration-200', scrolled && page ? 'opacity-0' : 'opacity-100')}>
+              <Logo size={28} />
+            </span>
+            {page && (
+              <span
+                aria-hidden={!scrolled}
+                className={cx(
+                  'pointer-events-none absolute inset-x-16 text-center text-[15px] font-semibold tracking-tight transition-all duration-200',
+                  scrolled ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0'
+                )}
+              >
+                {page}
+              </span>
+            )}
+            <AccountMenu placement="topbar" />
+          </div>
         </header>
         <main className="flex-1 pb-24 lg:pb-0">{children}</main>
       </div>
@@ -106,7 +135,7 @@ function AccountMenu({ placement }: { placement: 'sidebar' | 'topbar' }) {
             </span>
           </button>
         ) : (
-          <button {...p} aria-label="Account">
+          <button {...p} aria-label="Account" className="-m-1.5 rounded-full p-1.5 transition-colors active:bg-sunken">
             <Avatar name={user.name} size={32} />
           </button>
         )
