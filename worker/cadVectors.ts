@@ -79,8 +79,23 @@ export interface Vectors {
   paths: (number | string)[][];
   texts: [number, string, number, number, number, number][];
 }
+export type VectorRow = ['p', (number | string)[]] | ['t', Vectors['texts'][number]];
+
+/** Everything vectorsOf returns, collected in memory. Large drawings should stream vectorRows instead. */
 export function vectorsOf(ents: Ent[], blocks: Map<string, Ent[]>, maxPts = 2_500_000): Vectors {
-  const layers: string[] = [];
+  const out: Vectors = { layers: [], paths: [], texts: [] };
+  for (const [k, row] of vectorRows(ents, blocks, out.layers, maxPts)) {
+    if (k === 'p') out.paths.push(row);
+    else out.texts.push(row);
+  }
+  return out;
+}
+
+/**
+ * The drawing's paths and texts one at a time, so a large drawing never has to sit in memory whole.
+ * `layers` fills as layer names are met; rows refer to them by index.
+ */
+export function* vectorRows(ents: Ent[], blocks: Map<string, Ent[]>, layers: string[], maxPts = 2_500_000): Generator<VectorRow> {
   const li = new Map<string, number>();
   const L = (name: string) => {
     let i = li.get(name);
@@ -90,7 +105,7 @@ export function vectorsOf(ents: Ent[], blocks: Map<string, Ent[]>, maxPts = 2_50
     }
     return i;
   };
-  const out: Vectors = { layers, paths: [], texts: [] };
+  const pending: VectorRow[] = [];
   let budget = maxPts;
   const r1 = (v: number) => Math.round(v * 10) / 10;
   type T = (p: P) => P;
@@ -109,9 +124,9 @@ export function vectorsOf(ents: Ent[], blocks: Map<string, Ent[]>, maxPts = 2_50
       if (!Number.isFinite(q.x) || !Number.isFinite(q.y)) return;
       row.push(r1(q.x), r1(q.y));
     }
-    out.paths.push(row);
+    pending.push(['p', row]);
   };
-  const walk = (list: Ent[], t: T, rot: number, scale: number, parentLayer: string | null, depth: number) => {
+  function* walk(list: Ent[], t: T, rot: number, scale: number, parentLayer: string | null, depth: number): Generator<VectorRow> {
     for (const e of list) {
       if (e.isInPaperSpace) continue;
       const layer = !e.layer || (e.layer === '0' && parentLayer) ? parentLayer ?? '0' : e.layer;
@@ -179,14 +194,14 @@ export function vectorsOf(ents: Ent[], blocks: Map<string, Ent[]>, maxPts = 2_50
           if (!at || !tx) break;
           const q = t(at);
           const deg = ((e.rotation ?? 0) * (e.type === 'MTEXT' && Math.abs(e.rotation ?? 0) <= Math.PI * 2 + 1e-6 ? 180 / Math.PI : 1)) + rot;
-          out.texts.push([L(layer), tx.slice(0, 160), r1(q.x), r1(q.y), r1((e.textHeight ?? e.height ?? 0) * scale), Math.round(deg * 100) / 100]);
+          pending.push(['t', [L(layer), tx.slice(0, 160), r1(q.x), r1(q.y), r1((e.textHeight ?? e.height ?? 0) * scale), Math.round(deg * 100) / 100]]);
           break;
         }
         case 'DIMENSION': {
           if (!e.textPoint || !e.measurement) break;
           const q = t(e.textPoint);
           const deg = ((e.rotationAngle ?? 0) * 180) / Math.PI + rot;
-          out.texts.push([L(layer), String(Math.round(e.measurement * scale)), r1(q.x), r1(q.y), 0, Math.round(deg * 100) / 100]);
+          pending.push(['t', [L(layer), String(Math.round(e.measurement * scale)), r1(q.x), r1(q.y), 0, Math.round(deg * 100) / 100]]);
           break;
         }
         case 'INSERT': {
@@ -199,14 +214,17 @@ export function vectorsOf(ents: Ent[], blocks: Map<string, Ent[]>, maxPts = 2_50
           const s = Math.sin(a);
           const ip = e.insertionPoint;
           const inner: T = (p) => t({ x: ip.x + (p.x * sx) * c - (p.y * sy) * s, y: ip.y + (p.x * sx) * s + (p.y * sy) * c });
-          walk(b, inner, rot + (a * 180) / Math.PI, scale * Math.abs(sx), layer, depth + 1);
+          yield* walk(b, inner, rot + (a * 180) / Math.PI, scale * Math.abs(sx), layer, depth + 1);
           break;
         }
       }
+      if (pending.length) {
+        yield* pending;
+        pending.length = 0;
+      }
     }
-  };
-  walk(ents, (p) => p, 0, 1, null, 0);
-  return out;
+  }
+  yield* walk(ents, (p) => p, 0, 1, null, 0);
 }
 
 
@@ -259,7 +277,14 @@ export function regions(ents: Ent[]): CadRegion[] {
 
   // Sheets drawn in model space sit in frames, often edge to edge: each innermost frame is one
   // region. What lies outside every frame is grouped by the gaps between drawings.
-  const extArea = (x1 - x0) * (y1 - y0);
+  // Measured without the odd stray far off (an origin marker, a lost block), which would make every
+  // real frame look too small to be one.
+  const xs: number[] = [], ys: number[] = [];
+  for (const ps of pts) if (ps[0] && Number.isFinite(ps[0].x) && Number.isFinite(ps[0].y)) xs.push(ps[0].x), ys.push(ps[0].y);
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+  const q = (a: number[], f: number) => a[Math.min(a.length - 1, Math.max(0, Math.round((a.length - 1) * f)))];
+  const extArea = Math.max(1e-9, (q(xs, 0.995) - q(xs, 0.005)) * (q(ys, 0.995) - q(ys, 0.005)));
   const inside = (a: number[], b: number[]) => a[0] >= b[0] - 1e-6 && a[1] >= b[1] - 1e-6 && a[2] <= b[2] + 1e-6 && a[3] <= b[3] + 1e-6;
   let frames: [number, number, number, number][] = [];
   for (const e of ents) {

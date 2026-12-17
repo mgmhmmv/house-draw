@@ -3,8 +3,10 @@
  *
  * POST /api/drawing/cad   body: the DWG or DXF file, header x-file-name
  *   Reads the file with LibreDWG (GPL: it runs here on the server and is never sent to browsers),
- *   and returns the drawing as SVG, its units, and the separate drawings in model space (sheets,
- *   plans) with the text found in each, so the browser can show and crop them.
+ *   and returns its units, the separate drawings in model space (sheets, plans) with the text found
+ *   in each, and the drawing as plain vectors, so the browser can draw, crop and measure them.
+ *   The vectors are streamed as they are read: a large drawing (furniture and planting blocks run to
+ *   hundreds of thousands of paths) would not fit in the Worker's memory as one JSON string.
  *
  * POST /api/drawing/read  { pdf?: base64, regions?: string, units?: string, atolls: string[] }
  *   Claude reads the drawing: what it is, which sheets are the floor plans and site plan, and the
@@ -14,7 +16,7 @@ import { Dwg_File_Type, LibreDwg, createModule } from '@mlightcad/libredwg-web';
 import wasm from '../node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm';
 import { Env, HttpError, json, readJson } from './http';
 import { keepAliveJson, readClaudeStream } from './claudeStream';
-import { cleanText, regions, vectorsOf, type Ent } from './cadVectors';
+import { cleanText, regions, vectorRows, type Ent } from './cadVectors';
 
 export { cleanText };
 export type { CadRegion, CadText } from './cadVectors';
@@ -71,9 +73,41 @@ async function handleCad(req: Request): Promise<Response> {
   for (const b of ((db.tables as { BLOCK_RECORD?: { entries?: { name: string; entities?: Ent[] }[] } }).BLOCK_RECORD?.entries ?? []))
     if (b.name && !b.name.startsWith('*Model') && !b.name.startsWith('*Paper') && b.entities?.length) blocks.set(b.name, b.entities);
   const units = UNIT_M[Number((db.header as { INSUNITS?: number }).INSUNITS)] ?? null;
-  // Text with a bare & would make the SVG invalid XML.
-  const svg = L.dwg_to_svg(db).replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
-  return json({ ok: true, name, units: units?.[0] ?? 'unknown', unitToM: units?.[1] ?? null, regions: regions(ents), svg, vectors: vectorsOf(ents, blocks) });
+  const head = JSON.stringify({ ok: true, name, units: units?.[0] ?? 'unknown', unitToM: units?.[1] ?? null, regions: regions(ents) });
+  const layers: string[] = [];
+  const texts: unknown[] = [];
+  let rows: Iterator<import('./cadVectors').VectorRow> | null = vectorRows(ents, blocks, layers);
+  let first = true;
+  const enc = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(c) {
+        c.enqueue(enc.encode(`${head.slice(0, -1)},"vectors":{"paths":[`));
+      },
+      pull(c) {
+        // About 256 KB at a time, read only as fast as the browser takes it.
+        let out = '';
+        while (rows && out.length < 256_000) {
+          const r = rows.next();
+          if (r.done) {
+            rows = null;
+            out += `],"texts":${JSON.stringify(texts)},"layers":${JSON.stringify(layers)}}}`;
+            break;
+          }
+          const [k, row] = r.value;
+          if (k === 't') texts.push(row);
+          else {
+            out += (first ? '' : ',') + JSON.stringify(row);
+            first = false;
+          }
+        }
+        if (out) c.enqueue(enc.encode(out));
+        if (!rows) c.close();
+      },
+    },
+    { highWaterMark: 1 },
+  );
+  return new Response(body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 }
 
 // ---- Reading the drawing with Claude --------------------------------------------------------

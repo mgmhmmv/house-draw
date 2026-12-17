@@ -94,41 +94,53 @@ async function read(body: Record<string, unknown>): Promise<DrawingRead> {
   return d;
 }
 
-/** One part of the CAD drawing as a PNG (light lines on black, as in CAD). */
-async function renderRegion(svg: string, bbox: CadRegion['bbox']): Promise<{ data: string; w: number; h: number; box: CadRegion['bbox'] }> {
+/** One part of the CAD drawing as a PNG (light lines on black, as in CAD), drawn from its vectors. */
+async function renderRegion(v: CadVectors, bbox: CadRegion['bbox']): Promise<{ data: string; w: number; h: number; box: CadRegion['bbox'] }> {
   const pad = Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 0.02;
   const box: CadRegion['bbox'] = [bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad];
   const bw = box[2] - box[0], bh = box[3] - box[1];
   const k = IMG_PX / Math.max(bw, bh);
   const w = Math.max(1, Math.round(bw * k)), h = Math.max(1, Math.round(bh * k));
-  // The SVG has y flipped (svg y = −drawing y); show just this box, with hairlines at any zoom.
-  const head = svg.slice(0, 2000)
-    .replace(/viewBox="[^"]*"/, `viewBox="${box[0]} ${-box[3]} ${bw} ${bh}"`)
-    .replace(/width="[^"]*"/, `width="${w}"`)
-    .replace(/height="[^"]*"/, `height="${h}"`)
-    .replace(/preserveAspectRatio="[^"]*"/, 'preserveAspectRatio="none"');
-  const open = head.indexOf('>', head.indexOf('<svg')) + 1;
-  const src = head.slice(0, open) + '<style>*{vector-effect:non-scaling-stroke;stroke-width:1px}</style>' + head.slice(open) + svg.slice(2000);
-  const url = URL.createObjectURL(new Blob([src], { type: 'image/svg+xml' }));
-  try {
-    const img = new Image();
-    img.decoding = 'async';
-    await new Promise<void>((ok, fail) => {
-      img.onload = () => ok();
-      img.onerror = () => fail(new Error('The drawing could not be drawn.'));
-      img.src = url;
-    });
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#000';
-    g.fillRect(0, 0, w, h);
-    g.drawImage(img, 0, 0, w, h);
-    return { data: c.toDataURL('image/png').split(',')[1], w, h, box };
-  } finally {
-    URL.revokeObjectURL(url);
+  const { cadSheet } = await import('../../import/cadMeasure');
+  const sheet = cadSheet(v, bbox);
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, w, h);
+  // Drawing y runs up; the image's runs down.
+  const px = (x: number, y: number): [number, number] => [(x - box[0]) * k, (box[3] - y) * k];
+  g.lineWidth = 1;
+  g.lineJoin = 'round';
+  for (const p of sheet.paths) {
+    g.beginPath();
+    p.pts.forEach(([x, y], i) => (i ? g.lineTo(...px(x, y)) : g.moveTo(...px(x, y))));
+    if (p.kind === 'f') {
+      g.fillStyle = '#666';
+      g.fill();
+    } else {
+      g.strokeStyle = '#ddd';
+      g.stroke();
+    }
   }
+  g.fillStyle = '#fff';
+  g.textBaseline = 'alphabetic';
+  // Dimension figures carry no height: give them the sheet's usual text height.
+  const hs = sheet.texts.map((t) => t.h).filter((x) => x > 0).sort((a, b) => a - b);
+  const usual = hs[Math.floor(hs.length / 2)] ?? 0;
+  for (const t of sheet.texts) {
+    const size = (t.h || usual) * k;
+    if (size < 4) continue;
+    const [x, y] = px(t.x, t.y);
+    g.save();
+    g.translate(x, y);
+    g.rotate((-t.rot * Math.PI) / 180);
+    g.font = `${size}px sans-serif`;
+    g.fillText(t.s, 0, 0);
+    g.restore();
+  }
+  return { data: c.toDataURL('image/png').split(',')[1], w, h, box };
 }
 
 const fmt = (v: number) => (Math.round(v * 100) / 100).toString();
@@ -162,7 +174,7 @@ export async function readDrawing(file: File, phase: (s: string) => void): Promi
   phase('Opening the CAD file…');
   const r = await fetch('/api/drawing/cad', { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name) }, body: file });
   if (!r.ok) throw new Error(await errorOf(r, 'The CAD file could not be opened.'));
-  const cad = (await r.json()) as { units: string; unitToM: number | null; regions: CadRegion[]; svg: string; vectors?: CadVectors };
+  const cad = (await r.json()) as { units: string; unitToM: number | null; regions: CadRegion[]; vectors: CadVectors };
   if (!cad.regions.length) throw new Error('No drawing was found in this file.');
   // Assume millimetres when the file does not say: Maldivian drawings are drawn in mm.
   const toM = cad.unitToM ?? 0.001;
@@ -203,7 +215,7 @@ export async function readDrawing(file: File, phase: (s: string) => void): Promi
   const notes: string[] = [`Drawing units: ${units}. 1 unit = ${toM} m.`];
   for (const [i, w] of wanted.slice(0, 6).entries()) {
     phase(`Cutting out ${w.label.toLowerCase()}…`);
-    const im = await renderRegion(cad.svg, w.g.bbox);
+    const im = await renderRegion(cad.vectors, w.g.bbox);
     images.push({ label: w.label, data: im.data });
     previews.push({ label: w.label, src: `data:image/png;base64,${im.data}` });
     const [bx0, by0, bx1, by1] = im.box;
