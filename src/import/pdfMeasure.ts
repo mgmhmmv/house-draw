@@ -37,6 +37,18 @@ export async function measurePdf(data: ArrayBuffer, pages: PdfPlanPage[], phase:
   }
 }
 
+/** One page's vectors (the site plan), for the site reader. */
+export async function pdfSheet(data: ArrayBuffer, page: number): Promise<import('./vectors').VectorSheet | null> {
+  const [pdfjs, worker, { pdfPageVectors }] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'), import('./vectors')]);
+  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(data.slice(0)), verbosity: 0 }).promise;
+  try {
+    return page >= 1 && page <= doc.numPages ? await pdfPageVectors(doc as never, page, pdfjs.OPS as never) : null;
+  } finally {
+    void doc.destroy();
+  }
+}
+
 /**
  * Each floor's sheet as an upright image, placed in plan metres by the same mapping the plan was
  * read with, to lie under the model as its reference.

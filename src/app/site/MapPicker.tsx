@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Crosshair, LayoutGrid, MapPin, Route, Search, Square, Trash2, Undo2, Wand2 } from 'lucide-react';
 import type { LatLng, SiteConfig, SiteGeo } from '../../model/types';
-import { applyGeo, enu, estimatePlot, KIND_WIDTH, polygonArea } from '../../model/siteGeo';
+import { applyGeo, enu, estimatePlot, KIND_WIDTH, placeDrawnPlot, polygonArea } from '../../model/siteGeo';
 import { Button, Dialog, Input, Segmented, Spinner, cx } from '../ui';
 import { fetchIsland, fetchOsm } from './osm';
 
@@ -305,7 +305,12 @@ export function MapPicker({ open, onClose, site, location, onApply }: { open: bo
       // A plot: kept if drawn, else the mapped one, else one of the drawing's size placed against the nearest road.
       let placed: string | null = null;
       if (!(geo.plot && (geo.plotSource === 'drawn' || geo.plotSource === 'typed'))) {
-        if (r.plot) Object.assign(next, { plot: r.plot, plotSource: 'osm' as const });
+        if (site.drawnNorthDeg != null) {
+          // The drawing's own plot, turned to its north arrow, against the road its site plan names.
+          const a = placeDrawnPlot(site, next);
+          Object.assign(next, a.geo);
+          placed = a.note;
+        } else if (r.plot) Object.assign(next, { plot: r.plot, plotSource: 'osm' as const });
         else {
           const a = estimatePlot(next, site.plot.w, site.plot.d);
           Object.assign(next, { plot: a.plot, plotSource: a.auto ? ('auto' as const) : ('drawn' as const) });

@@ -6,6 +6,7 @@
 import { ATOLL_NAMES } from './maldivesLocations';
 import type { MeasuredFloor } from '../../import/buildMeasured';
 import type { CadVectors } from '../../import/cadMeasure';
+import type { VectorSheet } from '../../import/vectors';
 
 export interface DrawingRead {
   summary: string;
@@ -49,6 +50,8 @@ export interface Drawing {
   measured?: MeasuredFloor[];
   /** A CAD file's vectors, to draw each measured floor's region as its reference sheet. */
   cadVectors?: CadVectors;
+  /** The site plan's vectors, read for north, the plot and the roads. */
+  siteSheet?: VectorSheet;
 }
 
 interface CadText {
@@ -146,7 +149,13 @@ export async function readDrawing(file: File, phase: (s: string) => void): Promi
     } catch (e) {
       console.warn('measured reading failed', e);
     }
-    return { name, kind: 'pdf', read: r, measured, payload: { pdf, notes: r.floors.length ? `Floor plans: ${r.floors.map((f) => `${f.name}${f.page ? ` (page ${f.page})` : ''}`).join('; ')}.` : '' }, previews: [] };
+    let siteSheet: VectorSheet | undefined;
+    if (measured?.length && r.site_plan?.page) {
+      phase('Reading the site plan…');
+      const { pdfSheet } = await import('../../import/pdfMeasure');
+      siteSheet = (await pdfSheet(await file.arrayBuffer(), Number(r.site_plan.page)).catch(() => null)) ?? undefined;
+    }
+    return { name, kind: 'pdf', read: r, measured, siteSheet, payload: { pdf, notes: r.floors.length ? `Floor plans: ${r.floors.map((f) => `${f.name}${f.page ? ` (page ${f.page})` : ''}`).join('; ')}.` : '' }, previews: [] };
   }
   if (!/\.(dwg|dxf)$/i.test(name)) throw new Error('Upload a PDF, DWG or DXF file.');
   if (file.size > CAD_MAX) throw new Error('The CAD file is larger than 60 MB.');
@@ -217,5 +226,10 @@ export async function readDrawing(file: File, phase: (s: string) => void): Promi
       console.warn('measured reading failed', e);
     }
   }
-  return { name, kind: 'cad', read: rd, measured, cadVectors: measured?.length ? cad.vectors : undefined, payload: { images, notes: notes.join('\n\n') }, previews };
+  let siteSheet: VectorSheet | undefined;
+  if (cad.vectors && measured?.length && site) {
+    const { cadSheet } = await import('../../import/cadMeasure');
+    siteSheet = cadSheet(cad.vectors, site.bbox, cad.unitToM ? cad.unitToM * 1000 : undefined);
+  }
+  return { name, kind: 'cad', read: rd, measured, siteSheet, cadVectors: measured?.length ? cad.vectors : undefined, payload: { images, notes: notes.join('\n\n') }, previews };
 }

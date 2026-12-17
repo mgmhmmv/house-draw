@@ -102,7 +102,7 @@ const READ_TOOL = {
             name: { type: 'string', description: 'e.g. Ground floor plan' },
             region: { type: 'number', description: 'CAD only: the region id the plan is in.' },
             page: { type: 'number', description: 'PDF only: the page number the plan is on.' },
-            level_m: { type: 'number', description: 'Finished floor level of this storey in metres above the ground datum (FGL / ±0.00), as written on the sections or elevations (e.g. +0.45, +3.65). Leave out if not written.' },
+            level_m: { type: 'number', description: 'Finished floor level of this storey in metres above the natural ground (NGL / FGL / ±0.00), as written on the sections or elevations (e.g. +0.45, +3.65), or added up from their dimension chain when the levels are only dimensioned (e.g. ground floor 150 above NGL then 3000 per storey: 0.15, 3.15, 6.15). Leave out if neither is given.' },
             floor_to_floor_m: { type: 'number', description: 'Floor-to-floor height from this storey to the next in metres, as written or as the difference of the written levels. Leave out if not written.' },
           },
           required: ['name'],
@@ -110,7 +110,7 @@ const READ_TOOL = {
       },
       site_plan: {
         type: 'object',
-        description: 'The site plan, if there is one.',
+        description: 'The site plan, if there is one: the sheet showing the plot boundary round the building with the roads named and the north arrow. Where there are several (a site plan and a site development or location plan), the one with the plot boundary and the roads.',
         properties: { region: { type: 'number' }, page: { type: 'number' } },
       },
       plot: { type: 'string', description: 'Plot size and shape if stated (e.g. "50 × 60 ft"), else empty.' },

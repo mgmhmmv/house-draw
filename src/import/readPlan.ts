@@ -11,6 +11,8 @@ export interface MeasuredWall {
   a: { x: number; y: number };
   b: { x: number; y: number };
   thickness: number;
+  /** Height written on the sheet for this wall ("2M WALL", "1.2M PARAPET WALL"), metres. */
+  height?: number;
 }
 export interface MeasuredOpening {
   kind: 'door' | 'window' | 'open';
@@ -887,6 +889,76 @@ export function readPlan(sheet: VectorSheet): MeasuredPlan {
         named: true,
       });
     }
+
+    // A door out of the building onto a slab edge drawn just outside its wall (a ledge with a
+    // rail, as on an end elevation): the strip between the wall and that edge, along the edge.
+    for (const op of plan.openings) {
+      if (op.kind !== 'door') continue;
+      const wl = walls[op.wall];
+      if (!wl) continue;
+      const horiz = Math.abs(wl.a.y - wl.b.y) < 0.05;
+      const vert = Math.abs(wl.a.x - wl.b.x) < 0.05;
+      if (!horiz && !vert) continue;
+      const L = Math.hypot(wl.b.x - wl.a.x, wl.b.y - wl.a.y) || 1;
+      const m = { x: wl.a.x + ((wl.b.x - wl.a.x) / L) * op.at, y: wl.a.y + ((wl.b.y - wl.a.y) / L) * op.at };
+      for (const dir of [1, -1] as const) {
+        const probe = horiz ? { x: m.x, y: m.y + dir * (wl.thickness / 2 + 0.08) } : { x: m.x + dir * (wl.thickness / 2 + 0.08), y: m.y };
+        const other = horiz ? { x: m.x, y: m.y - dir * (wl.thickness / 2 + 0.3) } : { x: m.x - dir * (wl.thickness / 2 + 0.3), y: m.y };
+        if (inRoom(probe) || !inRoom(other)) continue;
+        const c = horiz ? m.y : m.x;
+        const along = horiz ? m.x : m.y;
+        const list = horiz ? hor : ver;
+        const edge = list
+          .filter((l) => (l.c - c) * dir > wl.thickness / 2 + 0.1 && (l.c - c) * dir < wl.thickness / 2 + 0.7 && l.lo <= along - op.width / 2 + 0.05 && l.hi >= along + op.width / 2 - 0.05 && l.hi - l.lo >= op.width + 0.5)
+          .sort((p, q) => Math.abs(p.c - c) - Math.abs(q.c - c))[0];
+        if (!edge) continue;
+        // Along the edge, as far as the building's own wall runs.
+        const lo = Math.max(edge.lo, horiz ? ext.x0 : ext.y0);
+        const hi = Math.min(edge.hi, horiz ? ext.x1 : ext.y1);
+        if (hi - lo < op.width) continue;
+        const r3 = (v: number) => Math.round(v * 1000) / 1000;
+        const [y0, y1] = [c, edge.c].sort((p, q) => p - q);
+        const box = horiz ? { x0: lo, x1: hi, y0, y1 } : { x0: y0, x1: y1, y0: lo, y1: hi };
+        const key = [box.x0, box.y0, box.x1, box.y1].map((v) => v.toFixed(2)).join();
+        if (done.has(key) || plan.rooms.some((r) => r.polygon.some((q) => q.x > box.x0 + 0.02 && q.x < box.x1 - 0.02 && q.y > box.y0 + 0.02 && q.y < box.y1 - 0.02))) continue;
+        done.add(key);
+        plan.rooms.push({
+          name: 'Balcony ledge',
+          polygon: [
+            { x: r3(box.x0), y: r3(box.y0) },
+            { x: r3(box.x1), y: r3(box.y0) },
+            { x: r3(box.x1), y: r3(box.y1) },
+            { x: r3(box.x0), y: r3(box.y1) },
+          ],
+          area: Math.round((box.x1 - box.x0) * (box.y1 - box.y0) * 100) / 100,
+          named: false,
+        });
+        notes.push(`Door ${op.label ?? ''} opens onto the slab edge drawn ${Math.round((Math.abs(edge.c - c) - wl.thickness / 2) * 1000)} mm outside its wall; that strip is taken as a balcony ledge with a rail.`.replace('Door  ', 'A door '));
+      }
+    }
+  }
+
+  // Heights written against walls ("2M WALL", "1.2M PARAPET WALL", "1000MM HIGH WALL"): the wall
+  // nearest the note takes it.
+  {
+    const H = /^(\d+(?:\.\d+)?)\s*(mm|m)\s*(?:high\s*)?(?:parapet\s*|boundary\s*)?wall\b/i;
+    const dist = (q: { x: number; y: number }, w: MeasuredWall) => {
+      const dx = w.b.x - w.a.x;
+      const dy = w.b.y - w.a.y;
+      const L2 = dx * dx + dy * dy || 1;
+      const k = Math.max(0, Math.min(1, ((q.x - w.a.x) * dx + (q.y - w.a.y) * dy) / L2));
+      return Math.hypot(q.x - (w.a.x + dx * k), q.y - (w.a.y + dy * k));
+    };
+    for (const t of texts) {
+      const m = H.exec(t.s.trim());
+      if (!m) continue;
+      const v = Number(m[1]) / (m[2].toLowerCase() === 'mm' ? 1000 : 1);
+      if (!(v >= 0.3 && v <= 6)) continue;
+      const q0 = P([t.X, t.Y]);
+      const q = { x: q0.x + mm(t.s.length * t.h * 0.25), y: q0.y - mm(t.h) * 0.35 };
+      const w = walls.map((w) => ({ w, d: dist(q, w) })).sort((a, b) => a.d - b.d)[0];
+      if (w && w.d <= 2.5) w.w.height = v;
+    }
   }
   return plan;
 }
@@ -1091,6 +1163,8 @@ function findRooms(plan: MeasuredPlan, furniture: { x: number; y: number }[][]):
     const nb = named.get(b) ?? '';
     const [keep, drop] = na && !na.startsWith('__') && nb === '' ? [a, b] : nb && !nb.startsWith('__') && na === '' ? [b, a] : [0, 0];
     if (!keep) continue;
+    // A shaft or void open to a room is not a room to join (a toilet vented into a light well).
+    if (/\b(void|shaft|duct|light ?well|open to sky)\b/i.test(named.get(keep) ?? '')) continue;
     for (let k = 0; k < W * H; k++) if (grid[k] === drop) grid[k] = keep;
     named.delete(drop);
   }

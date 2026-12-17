@@ -810,6 +810,8 @@ export interface SiteConfig {
   roads?: { side: PlotSide; width: number; name?: string; assumed?: boolean; basis?: 'map' | 'tagged' | 'drawn' }[];
   /** Buildings on the neighbouring plots; unknown heights are assumed. Storeys 0 = no building mapped there. */
   neighbours?: { side: PlotSide; storeys: number; height: number; assumed?: boolean; basis?: 'map' }[];
+  /** True north as the drawing's own north arrow shows it, clockwise from plan up (degrees). Kept when the plot is placed on the map. */
+  drawnNorthDeg?: number;
   /** Where the plot is on the map, and what is around it (from the map picker). */
   geo?: SiteGeo;
   /** Registry plot number, when known. */

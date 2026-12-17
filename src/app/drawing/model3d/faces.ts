@@ -105,7 +105,7 @@ export function levelBounds(level: FloorLevel) {
  * A floor's outline: every room and wall, joined. An L-shaped plan gives an L-shaped slab,
  * and balconies and terraces sit on the slab rather than outside it.
  */
-export function levelOutline(level: FloorLevel, includeRoom: (r: FloorLevel['rooms'][number]) => boolean = () => true): MultiPolygon {
+export function levelOutline(level: FloorLevel, includeRoom: (r: FloorLevel['rooms'][number]) => boolean = () => true, fullHeightWallsOnly = false): MultiPolygon {
   const parts: PCPolygon[] = [];
   const rect = (x0: number, y0: number, x1: number, y1: number): PCPolygon => [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]];
   // Rooms, widened to the outside face of an exterior wall, give a clean slab edge: column stubs
@@ -125,8 +125,11 @@ export function levelOutline(level: FloorLevel, includeRoom: (r: FloorLevel['roo
   }
   // Walls only where no room accounts for them (a drawing with walls but no rooms, a free-standing wall).
   const covered = (x: number, y: number) => roomRects.some((q) => x >= q.x0 - 1e-6 && x <= q.x1 + 1e-6 && y >= q.y0 - 1e-6 && y <= q.y1 + 1e-6);
+  // A roof rests on the storey's full-height walls, never on a parapet or a low terrace wall.
+  const tallest = Math.max(0, ...level.walls.map((w) => w.height));
   for (const w of level.walls) {
     if (covered(w.start.x, w.start.y) && covered(w.end.x, w.end.y)) continue;
+    if (fullHeightWallsOnly && w.height < tallest - 0.3) continue;
     const t = w.thickness / 2;
     parts.push(rect(Math.min(w.start.x, w.end.x) - t, Math.min(w.start.y, w.end.y) - t, Math.max(w.start.x, w.end.x) + t, Math.max(w.start.y, w.end.y) + t));
   }
@@ -342,6 +345,127 @@ function glassRailingFaces(outline: MultiPolygon, z: number, skip: (a: { x: numb
 }
 
 /** Six faces of an axis-aligned box. */
+/**
+ * Railings round the open edges of an upper floor's balconies and terraces: steel posts at no
+ * more than 1.5 m, top and bottom rails and vertical bars with gaps under 100 mm, 1.1 m high, set
+ * 50 mm in from the slab edge. Edges against a wall (the building, or a parapet) have none.
+ */
+function balconyRailingFaces(level: FloorLevel): Face[] {
+  const out: Face[] = [];
+  const H = 1.1;
+  const inset = 0.05;
+  const steel = '#3A3F44';
+  const z = level.elevation;
+  for (const r of level.rooms) {
+    if ((r.category !== 'balcony' && r.category !== 'porch') || r.polygon.length < 3) continue;
+    const poly = r.polygon;
+    const cx = poly.reduce((a, q) => a + q.x, 0) / poly.length;
+    const cy = poly.reduce((a, q) => a + q.y, 0) / poly.length;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const horiz = Math.abs(a.y - b.y) < 1e-3;
+      const vert = Math.abs(a.x - b.x) < 1e-3;
+      if (!horiz && !vert) continue;
+      const lo0 = horiz ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+      const hi0 = horiz ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
+      const at = horiz ? a.y : a.x;
+      // The stretches of this edge that no wall (or other room) runs along.
+      const cover: [number, number][] = [];
+      for (const w of level.walls) {
+        const wh = Math.abs(w.start.y - w.end.y) < 0.05;
+        const wv = Math.abs(w.start.x - w.end.x) < 0.05;
+        if ((horiz && !wh) || (vert && !wv)) continue;
+        const wat = horiz ? (w.start.y + w.end.y) / 2 : (w.start.x + w.end.x) / 2;
+        if (Math.abs(wat - at) > w.thickness / 2 + 0.08) continue;
+        cover.push(horiz ? [Math.min(w.start.x, w.end.x), Math.max(w.start.x, w.end.x)] : [Math.min(w.start.y, w.end.y), Math.max(w.start.y, w.end.y)]);
+      }
+      for (const o of level.rooms) {
+        if (o === r || o.polygon.length < 3) continue;
+        for (let k = 0; k < o.polygon.length; k++) {
+          const p = o.polygon[k];
+          const q = o.polygon[(k + 1) % o.polygon.length];
+          if (horiz && Math.abs(p.y - at) < 0.05 && Math.abs(q.y - at) < 0.05) cover.push([Math.min(p.x, q.x), Math.max(p.x, q.x)]);
+          if (vert && Math.abs(p.x - at) < 0.05 && Math.abs(q.x - at) < 0.05) cover.push([Math.min(p.y, q.y), Math.max(p.y, q.y)]);
+        }
+      }
+      cover.sort((p, q) => p[0] - q[0]);
+      const free: [number, number][] = [];
+      let cur = lo0;
+      for (const [c0, c1] of cover) {
+        if (c1 <= cur) continue;
+        if (c0 > cur) free.push([cur, Math.min(c0, hi0)]);
+        cur = Math.max(cur, c1);
+        if (cur >= hi0) break;
+      }
+      if (cur < hi0) free.push([cur, hi0]);
+      // Inward: towards the room's middle.
+      const side = horiz ? Math.sign(cy - at) || 1 : Math.sign(cx - at) || 1;
+      const line = at + side * inset;
+      for (const [s0, s1] of free) {
+        const len = s1 - s0;
+        if (len < 0.3) continue;
+        const bar = (u0: number, u1: number, t: number, z0: number, z1: number) =>
+          out.push(...(horiz ? box(u0, line - t / 2, z0, u1, line + t / 2, z1, 'frame', steel, 2) : box(line - t / 2, u0, z0, line + t / 2, u1, z1, 'frame', steel, 2)));
+        bar(s0, s1, 0.05, z + H - 0.05, z + H); // top rail
+        bar(s0, s1, 0.04, z + 0.08, z + 0.12); // bottom rail
+        const posts = Math.max(1, Math.ceil(len / 1.5));
+        for (let k = 0; k <= posts; k++) {
+          const u = s0 + (len * k) / posts;
+          bar(Math.max(s0, u - 0.025), Math.min(s1, u + 0.025), 0.05, z, z + H - 0.05);
+        }
+        const n = Math.ceil(len / 0.11);
+        for (let k = 1; k < n; k++) {
+          const u = s0 + (len * k) / n;
+          bar(u - 0.01, u + 0.01, 0.02, z + 0.12, z + H - 0.05);
+        }
+      }
+    }
+  }
+  // A door on an upper floor that opens onto nothing (a full-height slider in an end wall): a
+  // guard rail across it, just outside the wall, as a Juliet balcony.
+  const inside = (x: number, y: number) =>
+    level.rooms.some((rm) => {
+      let ins = false;
+      const pl = rm.polygon;
+      for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) if (pl[i].y > y !== pl[j].y > y && x < ((pl[j].x - pl[i].x) * (y - pl[i].y)) / (pl[j].y - pl[i].y) + pl[i].x) ins = !ins;
+      return ins;
+    });
+  for (const o of level.openings) {
+    if (o.kind !== 'door' || o.open) continue;
+    const w = level.walls.find((x) => x.id === o.wallId);
+    if (!w || !w.isExterior) continue;
+    const dx = w.end.x - w.start.x;
+    const dy = w.end.y - w.start.y;
+    const L = Math.hypot(dx, dy) || 1;
+    const ux = dx / L;
+    const uy = dy / L;
+    const c = { x: w.start.x + dx * o.offset, y: w.start.y + dy * o.offset };
+    const d = w.thickness / 2 + 0.4;
+    const pA = inside(c.x - uy * d, c.y + ux * d);
+    const pB = inside(c.x + uy * d, c.y - ux * d);
+    if (pA === pB) continue;
+    const s = pA ? -1 : 1; // outward normal sign
+    const off = w.thickness / 2 + 0.05;
+    const ox = -uy * off * s;
+    const oy = ux * off * s;
+    const half = o.width / 2 + 0.05;
+    const a = { x: c.x - ux * half + ox, y: c.y - uy * half + oy };
+    const b = { x: c.x + ux * half + ox, y: c.y + uy * half + oy };
+    const rail = (z0: number, z1: number, t: number, p: { x: number; y: number }, q: { x: number; y: number }) =>
+      out.push(...box(Math.min(p.x, q.x) - t / 2, Math.min(p.y, q.y) - t / 2, z0, Math.max(p.x, q.x) + t / 2, Math.max(p.y, q.y) + t / 2, z1, 'frame', steel, 2));
+    rail(z + H - 0.05, z + H, 0.05, a, b);
+    rail(z + 0.08, z + 0.12, 0.04, a, b);
+    const n = Math.ceil(o.width / 0.11);
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+      rail(z, z + H - 0.05, k === 0 || k === n ? 0.05 : 0.02, p, p);
+    }
+  }
+  return out;
+}
+
 function box(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, kind: FaceKind, fill: string, order = 0): Face[] {
   return [
     { kind, fill, order, n: v(0, -1, 0), pts: [v(x0, y0, z0), v(x1, y0, z0), v(x1, y0, z1), v(x0, y0, z1)] },
@@ -710,7 +834,7 @@ function roofFaces(model: BuildingProject, top: FloorLevel, eaveZ: number): { fa
     const para = top + Math.max(0, r.parapetHeight);
     // The roof slab covers the top floor's rooms and walls, but not its open terraces (balconies);
     // a covered deck (porch) on the top floor is under it.
-    const covered = levelOutline(topLevel, (rm) => rm.category !== 'balcony');
+    const covered = levelOutline(topLevel, (rm) => rm.category !== 'balcony', true);
     const outline = r.deck ? cutStairs(covered, topLevel.stairs) : covered;
     faces.push(...slabFaces(outline, eaveZ, para, 'fascia', wallFill).map((f) => ({ ...f, order: 2 })));
     if (r.deck) {
@@ -1252,6 +1376,7 @@ export function buildFrame(model: BuildingProject): BuildingFrame {
   let eaveZ = 3;
   model.levels.forEach((lvl, i) => {
     faces.push(...wallFaces(lvl, pal));
+    if (i > 0) faces.push(...balconyRailingFaces(lvl));
     const top = lvl.elevation + Math.max(...lvl.walls.map((w) => w.height), 2.8);
     eaveZ = Math.max(eaveZ, top);
     if (i > 0) {

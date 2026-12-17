@@ -298,6 +298,17 @@ export function neighbourSides(geo: SiteGeo, site: Pick<SiteConfig, 'plot' | 'ge
  * neighbours; the plot keeps its position relative to the building.
  */
 export function applyGeo(site: SiteConfig, geo: SiteGeo): SiteConfig {
+  // The drawing's own site plan: its north and plot size stand; the map only places it.
+  if (site.drawnNorthDeg != null) {
+    const g: SiteGeo = { ...geo, northDeg: site.drawnNorthDeg, turn: 0 };
+    const next: SiteConfig = { ...site, geo: g };
+    const drawnRoads = (site.roads ?? []).filter((r) => r.basis === 'drawn');
+    if (!drawnRoads.length) {
+      const rs = roadSides(g, next);
+      next.roads = rs.length ? rs.map((r) => ({ side: r.side, width: r.width, name: r.name, assumed: r.basis === 'map', basis: r.basis })) : undefined;
+    }
+    return next;
+  }
   const fit = fitPlot(geo, site);
   const g: SiteGeo = { ...geo, northDeg: fit ? Math.round(fit.northDeg * 10) / 10 : 0, turn: fit?.turn ?? 0 };
   const plot = fit ? { ...site.plot, w: Math.round(fit.w * 100) / 100, d: Math.round(fit.d * 100) / 100 } : site.plot;
@@ -512,4 +523,68 @@ export function qiblaBearing(at: { lat: number; lng: number }): number {
   const y = Math.sin(dl) * Math.cos(f2);
   const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
   return ((Math.atan2(y, x) / rad) % 360 + 360) % 360;
+}
+
+/** Two road names the same but for spelling ("Mudhimbeyya Magu", "Mudhinbeyya Magu"). */
+export function sameRoadName(a?: string, b?: string): boolean {
+  const k = (s?: string) => (s ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  const x = k(a);
+  const y = k(b);
+  if (x.length < 4 || y.length < 4) return false;
+  if (x === y) return true;
+  const d: number[][] = Array.from({ length: x.length + 1 }, (_, i) => [i, ...Array(y.length).fill(0)]);
+  for (let j = 1; j <= y.length; j++) d[0][j] = j;
+  for (let i = 1; i <= x.length; i++) for (let j = 1; j <= y.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+  return d[x.length][y.length] <= Math.max(1, Math.floor(Math.min(x.length, y.length) / 7));
+}
+
+/**
+ * The drawing's own plot placed on the map: turned to the drawing's north, its size as drawn,
+ * against the road the site plan names on that side (found on the map by name), centred on the
+ * pin along it. With no named road found, the plot is centred on the pin.
+ */
+export function placeDrawnPlot(site: SiteConfig, geo: SiteGeo): { geo: SiteGeo; note: string } {
+  const north = site.drawnNorthDeg ?? geo.northDeg ?? 0;
+  const a = (north * Math.PI) / 180;
+  const { w, d } = site.plot;
+  const o = geo.center;
+  const uvOf = (p: LatLng) => rot(enu(o, p), a);
+  let box = { u0: -w / 2, u1: w / 2, v0: -d / 2, v1: d / 2 };
+  let note = `The drawing's ${w} × ${d} m plot, turned to its north arrow, centred on the pin.`;
+  for (const r of site.roads ?? []) {
+    if (!r.name) continue;
+    const along = r.side === 'N' || r.side === 'S';
+    let best: { at: number; half: number; dist: number } | null = null;
+    for (const g of geo.roads) {
+      if (!sameRoadName(g.name, r.name)) continue;
+      const q = g.pts.map(uvOf);
+      const half = (g.width ?? r.width ?? KIND_WIDTH[g.kind ?? ''] ?? 6) / 2;
+      for (let i = 0; i + 1 < q.length; i++) {
+        const [A, B] = [q[i], q[i + 1]];
+        // Running along that side of the plot (u for north and south, v for east and west).
+        const du = B.x - A.x;
+        const dv = B.y - A.y;
+        if (along ? Math.abs(dv) > Math.abs(du) : Math.abs(du) > Math.abs(dv)) continue;
+        const t = along ? (du ? -A.x / du : 0.5) : dv ? -A.y / dv : 0.5;
+        const tc = Math.max(0, Math.min(1, t));
+        const at = along ? A.y + dv * tc : A.x + du * tc;
+        const off = along ? A.x + du * tc : A.y + dv * tc;
+        // On that side of the pin (south of it for a south road), within 60 m.
+        const sideOk = r.side === 'S' ? at < 0 : r.side === 'N' ? at > 0 : r.side === 'W' ? at < 0 : at > 0;
+        const dist = Math.hypot(at, off);
+        if (sideOk && dist < 60 && (!best || dist < best.dist)) best = { at, half, dist };
+      }
+    }
+    if (!best) continue;
+    const e = best.at + (r.side === 'S' || r.side === 'W' ? best.half : -best.half);
+    if (r.side === 'S') box = { ...box, v0: e, v1: e + d };
+    if (r.side === 'N') box = { ...box, v0: e - d, v1: e };
+    if (r.side === 'W') box = { ...box, u0: e, u1: e + w };
+    if (r.side === 'E') box = { ...box, u0: e - w, u1: e };
+    note = `The drawing's ${w} × ${d} m plot, turned to its north arrow, against ${r.name} on the ${r.side} side as the site plan shows; slide it along the road to the right place.`;
+    break;
+  }
+  const toGeo = (u: number, v: number) => fromEnu(o, rot({ x: u, y: v }, -a));
+  const plot = [toGeo(box.u0, box.v1), toGeo(box.u1, box.v1), toGeo(box.u1, box.v0), toGeo(box.u0, box.v0)];
+  return { geo: { ...geo, northDeg: north, turn: 0, plot, plotSource: 'typed' }, note };
 }

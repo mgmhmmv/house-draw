@@ -38,7 +38,7 @@ export function NewProjectDialog({ open, onClose, initialTemplate = 'ai' }: { op
   const [reading, setReading] = useState('');
   // The building as drawn, built once per drawing; the name and client go on when it is created.
   const asDrawn = useMemo(
-    () => (drawing?.measured?.length ? buildMeasured(drawing.measured, { title: drawing.read.project_name?.trim() || drawing.name.replace(/\.[^.]+$/, ''), client: '', location: '' }, { schedule: drawing.read.openings, roof: drawing.read.roof }) : null),
+    () => (drawing?.measured?.length ? buildMeasured(drawing.measured, { title: drawing.read.project_name?.trim() || drawing.name.replace(/\.[^.]+$/, ''), client: '', location: '' }, { schedule: drawing.read.openings, roof: drawing.read.roof, site: drawing.siteSheet }) : null),
     [drawing]
   );
   const [readError, setReadError] = useState('');
