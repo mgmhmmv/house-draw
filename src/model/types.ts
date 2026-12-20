@@ -688,10 +688,60 @@ export interface BuildingProject {
   design?: MaterialDesignConfig;
   hvac?: HVACConfig;
   /**
+   * The electrical equipment actually in the building (from nameplates, spec sheets and quotes).
+   * When it has items, the load calculation is worked out from them instead of from room areas.
+   */
+  loadSchedule?: LoadSchedule;
+  /**
    * Objects made for this project (AI-made library items), stored with it so the project
    * always opens with them, even if they are removed from the library.
    */
   customAssets?: Record<string, { id: string; name: string; w: number; d: number; h: number; parts: unknown[]; [k: string]: unknown }>;
+}
+
+export type LoadItemGroup =
+  | 'Lighting'
+  | 'Fans'
+  | 'HVAC'
+  | 'Kitchen'
+  | 'Refrigeration'
+  | 'Appliances'
+  | 'Electronics'
+  | 'Sockets'
+  | 'Water Heater'
+  | 'Pumps'
+  | 'Common';
+
+/** One line of the equipment schedule: what it is, how many, its rating and how it is used. */
+export interface LoadScheduleItem {
+  id: string;
+  item: string;
+  /** Make and model, as on the nameplate or quote. */
+  model?: string;
+  group: LoadItemGroup;
+  /** Floor (level id) it is on; the zone or room name within it. */
+  levelId?: string;
+  zone?: string;
+  qty: number;
+  /** Input power per unit (W). */
+  unitWatts: number;
+  /** Where the rating comes from. */
+  source: 'nameplate' | 'spec sheet' | 'quotation' | 'typical';
+  /** Share of the connected load running at the same time at peak (0..1). */
+  diversity: number;
+  hoursPerDay: number;
+  /** Share of those hours the unit draws its rated power (thermostats, compressors cycling). */
+  duty: number;
+  powerFactor?: number;
+  note?: string;
+}
+
+export interface LoadSchedule {
+  /** What the building is used as; sets the wording and defaults for new lines. */
+  occupancy?: 'residential' | 'restaurant' | 'shop' | 'office';
+  /** Opening hours per day, for the daily energy estimate. */
+  openHours?: number;
+  items: LoadScheduleItem[];
 }
 
 /** Site values that override what the engine works out from the location (from a survey or site investigation). */

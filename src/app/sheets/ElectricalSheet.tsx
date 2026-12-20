@@ -8,20 +8,21 @@ import type { SheetInfo } from '../../export/sheet';
 import { PaperPages } from './drawn/PaperPages';
 import { electricalPages } from './drawn/electrical';
 import { PaperToggle } from './drawn/PaperToggle';
+import { LoadScheduleEditor } from './LoadScheduleEditor';
 
 /** On paper (as printed) when the title block is known; the report view keeps the working figures. */
-export function ElectricalSheet({ model, paperInfo }: { model: BuildingProject; paperInfo?: SheetInfo | null }) {
+export function ElectricalSheet({ model, paperInfo, onCommit }: { model: BuildingProject; paperInfo?: SheetInfo | null; onCommit?: (m: BuildingProject) => void }) {
   const [paper, setPaper] = useState(true);
   const pages = useMemo(() => (paperInfo && paper ? electricalPages(model) : null), [model, paperInfo, paper]);
   return (
     <div className="relative h-full w-full">
-      {pages && paperInfo ? <PaperPages pages={pages} info={paperInfo} /> : <ElectricalSheetReport model={model} />}
+      {pages && paperInfo ? <PaperPages pages={pages} info={paperInfo} /> : <ElectricalSheetReport model={model} onCommit={onCommit} />}
       {paperInfo && <PaperToggle paper={paper} setPaper={setPaper} />}
     </div>
   );
 }
 
-function ElectricalSheetReport({ model }: { model: BuildingProject }) {
+function ElectricalSheetReport({ model, onCommit }: { model: BuildingProject; onCommit?: (m: BuildingProject) => void }) {
   const r = useMemo(() => computeElectricalSLD(model), [model]);
   const lc = useMemo(() => computeLoadCalculation(model), [model]);
   const pv = r.solarPV;
@@ -73,6 +74,13 @@ function ElectricalSheetReport({ model }: { model: BuildingProject }) {
         />
       </Card>
 
+      {lc.fromSchedule && onCommit && (
+        <Card title="Equipment schedule (ratings & use)" aside={<span className="text-2xs text-ink-3">{lc.methodologyNote.split(':')[0]}</span>} flush>
+          <LoadScheduleEditor model={model} onCommit={onCommit} />
+        </Card>
+      )}
+
+      {!lc.fromSchedule && (
       <Card title="Itemized appliance, AC, TV, fan & equipment schedule" flush>
         <DataTable<LoadApplianceRow>
           rows={lc.appliances}
@@ -91,6 +99,9 @@ function ElectricalSheetReport({ model }: { model: BuildingProject }) {
           ]}
         />
       </Card>
+      )}
+
+      {lc.fromSchedule && <p className="px-1 text-2xs text-ink-3">{lc.methodologyNote}</p>}
 
       <Card title="Single-line diagram" flush>
         <div className="overflow-x-auto p-4">

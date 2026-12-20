@@ -4,7 +4,7 @@
  * maximum demand (kW & kVA), design current, main switchgear & incoming feeder sizing,
  * estimated daily energy consumption, and solar PV offset for any BuildingProject.
  */
-import { getRoofDrainageConfig, getSolarConfig, scopeLevels, type BuildingProject, type FloorLevel, type Room } from '../model/types';
+import { getRoofDrainageConfig, getSolarConfig, scopeLevels, type BuildingProject, type FloorLevel, type LoadItemGroup, type LoadScheduleItem, type Room } from '../model/types';
 
 export interface LoadCategoryRow {
   id: string;
@@ -36,8 +36,14 @@ export interface LoadLevelRow {
 export interface LoadApplianceRow {
   id: string;
   item: string;
-  category: 'Lighting' | 'Fans' | 'HVAC' | 'Appliances' | 'Electronics' | 'Sockets' | 'Water Heater' | 'Common';
+  category: LoadItemGroup;
   qty: number;
+  /** From the project's equipment schedule: make/model, where it is and where its rating comes from. */
+  model?: string;
+  levelName?: string;
+  zone?: string;
+  source?: LoadScheduleItem['source'];
+  duty?: number;
   unitWatts: number;
   connectedKW: number;
   diversityFactor: number;
@@ -81,6 +87,8 @@ export interface LoadCalculationReport {
     recommendedBatteryKWh: number;
   };
   methodologyNote: string;
+  /** True when the figures come from the project's equipment schedule rather than room areas. */
+  fromSchedule?: boolean;
 }
 
 const STANDARD_BREAKERS = [32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630];
@@ -216,6 +224,7 @@ function computeLevelLoad(lvl: FloorLevel): LoadLevelRow {
 }
 
 export function computeLoadCalculation(model: BuildingProject): LoadCalculationReport {
+  if (model.loadSchedule?.items?.length) return computeFromSchedule(model);
   const activeLevels = scopeLevels(model);
   const decorativeCount = model.levels.length - activeLevels.length;
   const levels = activeLevels.map(computeLevelLoad);
@@ -482,5 +491,212 @@ export function computeLoadCalculation(model: BuildingProject): LoadCalculationR
       recommendedBatteryKWh,
     },
     methodologyNote,
+  };
+}
+
+/** Power factor by group when a line gives none: resistive kitchen loads near 1, motors and compressors lower. */
+const GROUP_PF: Record<LoadItemGroup, number> = {
+  Lighting: 0.92,
+  Fans: 0.85,
+  HVAC: 0.9,
+  Kitchen: 0.98,
+  Refrigeration: 0.8,
+  Appliances: 0.95,
+  Electronics: 0.9,
+  Sockets: 0.9,
+  'Water Heater': 0.99,
+  Pumps: 0.8,
+  Common: 0.85,
+};
+
+const GROUP_ORDER: LoadItemGroup[] = ['Lighting', 'Fans', 'HVAC', 'Kitchen', 'Refrigeration', 'Water Heater', 'Appliances', 'Electronics', 'Sockets', 'Pumps', 'Common'];
+
+const GROUP_BASIS: Record<LoadItemGroup, string> = {
+  Lighting: 'LED luminaires, strips & pendants',
+  Fans: 'Ceiling & exhaust fans',
+  HVAC: 'Split ACs at cooling power input',
+  Kitchen: 'Cooking, warming & beverage equipment',
+  Refrigeration: 'Display chillers & freezers (24 h, cycling)',
+  'Water Heater': 'Storage water heaters',
+  Appliances: 'Small appliances',
+  Electronics: 'POS, network, CCTV & media',
+  Sockets: 'General 13 A outlets',
+  Pumps: 'Water pressure pump',
+  Common: 'Common services',
+};
+
+const LEVEL_COLUMN: Record<LoadItemGroup, 'lightingKW' | 'powerKW' | 'hvacKW' | 'waterKitchenKW'> = {
+  Lighting: 'lightingKW',
+  Fans: 'lightingKW',
+  HVAC: 'hvacKW',
+  Kitchen: 'waterKitchenKW',
+  Refrigeration: 'waterKitchenKW',
+  'Water Heater': 'waterKitchenKW',
+  Appliances: 'powerKW',
+  Electronics: 'powerKW',
+  Sockets: 'powerKW',
+  Pumps: 'powerKW',
+  Common: 'powerKW',
+};
+
+const r2 = (v: number) => Number(v.toFixed(2));
+const r1 = (v: number) => Number(v.toFixed(1));
+const clamp01 = (v: number) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
+
+/** The load calculation from the project's equipment schedule: each line's rating, diversity and hours of use. */
+function computeFromSchedule(model: BuildingProject): LoadCalculationReport {
+  const sched = model.loadSchedule!;
+  const items = sched.items.filter((it) => it.qty > 0 && it.unitWatts > 0);
+  const activeLevels = scopeLevels(model);
+  const levelName = (id?: string) => {
+    const l = model.levels.find((x) => x.id === id);
+    return l ? l.name.replace(/\s*\(.*\)/, '') : 'Unassigned';
+  };
+
+  const lines = items.map((it) => {
+    const connectedKW = (it.qty * it.unitWatts) / 1000;
+    const df = clamp01(it.diversity);
+    const demandKW = connectedKW * df;
+    const pf = it.powerFactor && it.powerFactor > 0 ? Math.min(1, it.powerFactor) : GROUP_PF[it.group] ?? 0.9;
+    const dailyKWh = connectedKW * clamp01(it.duty) * Math.max(0, Math.min(24, it.hoursPerDay));
+    return { it, connectedKW, df, demandKW, pf, kva: demandKW / pf, dailyKWh };
+  });
+
+  const totalDemandKW = lines.reduce((s, l) => s + l.demandKW, 0);
+  const totalKVA = lines.reduce((s, l) => s + l.kva, 0);
+  // A single-phase service in the islands stops at about 63 A (14.5 kVA); go three-phase well before it.
+  const isThreePhase = totalKVA > 11.5;
+  const nominalVoltageV = isThreePhase ? 400 : 230;
+  const denom = isThreePhase ? Math.sqrt(3) * 400 : 230;
+
+  const categories: LoadCategoryRow[] = GROUP_ORDER.map((g): LoadCategoryRow | null => {
+    const ls = lines.filter((l) => l.it.group === g);
+    if (!ls.length) return null;
+    const conn = ls.reduce((s, l) => s + l.connectedKW, 0);
+    const dem = ls.reduce((s, l) => s + l.demandKW, 0);
+    const kva = ls.reduce((s, l) => s + l.kva, 0);
+    return {
+      id: g.slice(0, 3).toUpperCase(),
+      category: g,
+      basis: GROUP_BASIS[g],
+      connectedKW: r2(conn),
+      diversityFactor: conn > 0 ? r2(dem / conn) : 0,
+      demandKW: r2(dem),
+      powerFactor: kva > 0 ? r2(dem / kva) : GROUP_PF[g],
+      apparentKVA: r2(kva),
+      designAmps: r1((kva * 1000) / denom),
+      dailyKWh: r1(ls.reduce((s, l) => s + l.dailyKWh, 0)),
+    };
+  }).filter((c): c is LoadCategoryRow => !!c);
+
+  const levelIds = [...activeLevels.map((l) => l.id), ...new Set(lines.map((l) => l.it.levelId ?? '').filter((id) => !activeLevels.some((a) => a.id === id)))];
+  const levels: LoadLevelRow[] = levelIds
+    .map((id) => {
+      const ls = lines.filter((l) => (l.it.levelId ?? '') === id);
+      if (!ls.length) return null;
+      const lvl = model.levels.find((x) => x.id === id);
+      const row: LoadLevelRow = {
+        levelId: id || 'unassigned',
+        levelName: levelName(id),
+        areaM2: lvl ? Number(lvl.rooms.reduce((s, r) => s + roomArea(r), 0).toFixed(1)) : 0,
+        source: 'Measured',
+        lightingKW: 0,
+        powerKW: 0,
+        hvacKW: 0,
+        waterKitchenKW: 0,
+        connectedKW: 0,
+        demandKW: 0,
+        dailyKWh: 0,
+      };
+      for (const l of ls) {
+        row[LEVEL_COLUMN[l.it.group]] += l.connectedKW;
+        row.connectedKW += l.connectedKW;
+        row.demandKW += l.demandKW;
+        row.dailyKWh += l.dailyKWh;
+      }
+      row.lightingKW = r2(row.lightingKW);
+      row.powerKW = r2(row.powerKW);
+      row.hvacKW = r2(row.hvacKW);
+      row.waterKitchenKW = r2(row.waterKitchenKW);
+      row.connectedKW = r2(row.connectedKW);
+      row.demandKW = r2(row.demandKW);
+      row.dailyKWh = r1(row.dailyKWh);
+      return row;
+    })
+    .filter((r): r is LoadLevelRow => !!r);
+
+  const appliances: LoadApplianceRow[] = lines.map((l, i) => ({
+    id: `E${String(i + 1).padStart(2, '0')}`,
+    item: l.it.item,
+    category: l.it.group,
+    qty: l.it.qty,
+    unitWatts: l.it.unitWatts,
+    connectedKW: r2(l.connectedKW),
+    diversityFactor: r2(l.df),
+    demandKW: r2(l.demandKW),
+    hoursPerDay: l.it.hoursPerDay,
+    dailyKWh: r1(l.dailyKWh),
+    model: l.it.model,
+    levelName: levelName(l.it.levelId),
+    zone: l.it.zone,
+    source: l.it.source,
+    duty: l.it.duty,
+  }));
+
+  const totalConnectedKW = r2(lines.reduce((s, l) => s + l.connectedKW, 0));
+  const totalApparentKVA = r2(totalKVA);
+  const designCurrentA = r1((totalKVA * 1000) / denom);
+  const recommendedBreakerA = nextBreaker(designCurrentA);
+  const totalDailyKWh = r1(lines.reduce((s, l) => s + l.dailyKWh, 0));
+  const poles = isThreePhase ? '4P' : '2P';
+  const ka = recommendedBreakerA >= 160 ? '25 kA' : recommendedBreakerA >= 100 ? '18 kA' : '10 kA';
+  const device = recommendedBreakerA <= 63 ? 'MCB/isolator' : 'MCCB';
+
+  const sol = getSolarConfig(model);
+  const arrayKwp = Number(((sol.panelCount * sol.panelWattage) / 1000).toFixed(2));
+  const estDailyKWh = sol.enabled ? Number((arrayKwp * 4.9).toFixed(1)) : 0;
+  const counts = { nameplate: 0, 'spec sheet': 0, quotation: 0, typical: 0 } as Record<LoadScheduleItem['source'], number>;
+  for (const l of lines) counts[l.it.source] = (counts[l.it.source] ?? 0) + 1;
+  const use = sched.occupancy ?? 'building';
+
+  return {
+    levels,
+    categories,
+    appliances,
+    totalAreaM2: Number(activeLevels.reduce((s, l) => s + l.rooms.reduce((a, r) => a + roomArea(r), 0), 0).toFixed(1)),
+    totalConnectedKW,
+    totalDemandKW: r2(totalDemandKW),
+    overallDiversity: totalConnectedKW > 0 ? r2(totalDemandKW / totalConnectedKW) : 0,
+    powerFactor: totalKVA > 0 ? r2(totalDemandKW / totalKVA) : 0.9,
+    totalApparentKVA,
+    supplySystem: isThreePhase ? '3-Phase 400/230 V, 50 Hz (TN-S)' : '1-Phase 230 V, 50 Hz (TN-S)',
+    isThreePhase,
+    nominalVoltageV,
+    designCurrentA,
+    recommendedBreakerA,
+    mainBreakerSpec: `${recommendedBreakerA}A ${poles} ${device} (${ka}) + 30 mA RCD on socket and kitchen circuits`,
+    incomingCableSpec: feederCableSpec(recommendedBreakerA, isThreePhase),
+    earthingSpec: 'Copper earth rod (16 mm × 2.4 m), Ra ≤ 10 Ω, 16 mm² Cu earth lead',
+    spdSpec: isThreePhase ? 'Type 1+2 SPD (4P, 40 kA, Up ≤ 1.5 kV)' : 'Type 1+2 SPD (2P, 40 kA, Up ≤ 1.5 kV)',
+    totalDailyKWh,
+    estMonthlyKWh: Math.round(totalDailyKWh * 30),
+    solar: {
+      enabled: sol.enabled,
+      panelCount: sol.panelCount,
+      panelWattage: sol.panelWattage,
+      arrayKwp,
+      inverterKW: sol.inverterKW,
+      batteryKWh: sol.batteryKWh,
+      estDailyKWh,
+      estAnnualKWh: Math.round(estDailyKWh * 365),
+      offsetPct: totalDailyKWh > 0 ? Math.round((estDailyKWh / totalDailyKWh) * 100) : 0,
+      recommendedInverterKW: Math.max(5, Math.ceil(Math.min(totalDemandKW, Math.max(arrayKwp, 6)) / 2) * 2),
+      recommendedBatteryKWh: Math.max(10, Math.ceil((totalDailyKWh * 0.45) / 5) * 5),
+    },
+    methodologyNote:
+      `Load from the ${use} equipment schedule: ${lines.length} lines (${counts.nameplate} nameplate, ${counts['spec sheet']} spec sheet, ` +
+      `${counts.quotation} quotation, ${counts.typical} typical rating). Maximum demand = Σ qty × input W × diversity per line; ` +
+      `energy = Σ qty × input W × hours × duty. Supply sized to IEC 60364 / BS 7671.`,
+    fromSchedule: true,
   };
 }

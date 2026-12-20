@@ -60,7 +60,7 @@ export function SheetView(p: Props) {
       view = <ElevationSheet model={p.model} mode={p.sheet === 'A-201' ? 'elevations' : 'sections'} svgRef={p.svgRef} paperInfo={p.paperInfo} />;
       break;
     case 'E-101':
-      view = <ElectricalSheet model={p.model} paperInfo={p.paperInfo} />;
+      view = <ElectricalSheet model={p.model} paperInfo={p.paperInfo} onCommit={p.onCommit} />;
       break;
     case 'P-101':
       view = <PlumbingSheet model={p.model} paperInfo={p.paperInfo} />;
