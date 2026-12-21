@@ -8,7 +8,7 @@ import { arrangePanels, badPanels, movePanels, panelRects, snapPanel } from '../
 import { attachBath, badAttached, bathDoors } from '../src/engine/attachBath';
 import { attachedBaths, attachedProblems, wantsAttachedBaths } from '../shared/standards';
 import { getRoofDrainageConfig } from '../src/model/types';
-import { buildFrame } from '../src/app/drawing/model3d/faces';
+import { buildFrame, stairFaces } from '../src/app/drawing/model3d/faces';
 import { solarAfterEdit, syncSolarEquipment } from '../src/engine/solarEquipment';
 import { boqPdf } from '../src/export/boqPdf';
 import { electricalTree } from '../src/app/sheets/drawn/electrical';
@@ -483,6 +483,26 @@ test('sectioned gable and hip: each section has its own trusses, numbered straig
   assert.deepEqual(r.trusses.map((t) => t.tag), r.trusses.map((_, i) => `T${i + 1}`));
   assert.deepEqual(roofFraming(m)!.marks.map((q) => q.tag), r.trusses.map((t) => t.tag));
   assert.ok(r.parts[0].zone.H !== r.parts[1].zone.H);
+});
+test('stair handrail stays 0.85 to 1.1 m above the steps all the way up, for every shape and direction', () => {
+  for (const shape of ['straight', 'u_shape'] as const)
+    for (const direction of ['N', 'S', 'E', 'W'] as const) {
+      const u = shape === 'u_shape';
+      const st = { id: 's', shape, direction, origin: { x: 1, y: 1 }, width: u ? 2 : 0.9, length: u ? 3.5 : 2.24, risers: 15 } as unknown as Parameters<typeof stairFaces>[0];
+      const faces = stairFaces(st, 0, 3, '#fff');
+      const treads = faces.filter((f) => f.kind === 'slab' && f.n.z > 0.99);
+      const tops = faces.filter((f) => f.kind === 'frame' && f.n.z > 0.3 && Math.max(...f.pts.map((q) => Math.hypot(q.x - f.pts[0].x, q.y - f.pts[0].y))) > 0.1);
+      assert.ok(tops.length >= 4, `${shape} ${direction}: rails drawn`);
+      let high = 0;
+      for (const f of tops) {
+        const c = { x: f.pts.reduce((a, q) => a + q.x, 0) / 4, y: f.pts.reduce((a, q) => a + q.y, 0) / 4, z: f.pts.reduce((a, q) => a + q.z, 0) / 4 };
+        const under = treads.filter((k) => c.x >= Math.min(...k.pts.map((q) => q.x)) - 1e-6 && c.x <= Math.max(...k.pts.map((q) => q.x)) + 1e-6 && c.y >= Math.min(...k.pts.map((q) => q.y)) - 1e-6 && c.y <= Math.max(...k.pts.map((q) => q.y)) + 1e-6);
+        const gap = c.z - Math.max(...under.map((k) => k.pts[0].z));
+        assert.ok((gap > 0.4 && gap < 0.66) || (gap > 0.84 && gap < 1.11), `${shape} ${direction}: rail ${gap.toFixed(2)} m above the steps`);
+        high = Math.max(high, ...f.pts.map((q) => q.z));
+      }
+      assert.ok(Math.abs(high - 3.9) < 0.01, `${shape} ${direction}: top rail ends 900 above the floor, got ${high.toFixed(2)}`);
+    }
 });
 for (const [k, f] of Object.entries({ createMaldivesTropicalVilla, createModernCourtyardHouse, createTwoStoryVilla, createCompactEcoBungalow })) test(`${k} runs`, () => { const m = f(); const c = checkProject(m); console.log('   ', summariseChecks(c)); });
 console.log(`\n${n} passed`);

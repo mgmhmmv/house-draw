@@ -215,27 +215,35 @@ export function stairFaces(s: FloorLevel['stairs'][number], z0: number, rise: nu
     out.push(...box(Math.min(a.x, b.x), Math.min(a.y, b.y), zb, Math.max(a.x, b.x), Math.max(a.y, b.y), zt, 'slab', fill));
   };
   const waist = 0.18;
-  // Balustrade: steel posts about every metre, a handrail at 900 mm above the pitch line and a
-  // mid rail, along a run from (u, t0, za) to (u, t1, zb); and a level one along a landing edge.
+  // Balustrade: a handrail 900 mm above the nosings and a mid rail, on steel posts about every
+  // metre, each standing on a tread. It runs past the floor above, level over the last tread.
   const STEEL = '#3A3F44';
   const pt = (u: number, t: number, z: number) => { const q = toPlan(u, t); return v(q.x, q.y, z); };
-  const capZ = z0 + rise - 0.06;
-  const flightRail = (u: number, t0: number, t1: number, za: number, zb: number) => {
-    const zaTop = Math.min(capZ, za + 0.9);
-    const zbTop = Math.min(capZ, zb + 0.9);
-    const zaMid = Math.min(capZ - 0.25, za + 0.45);
-    const zbMid = Math.min(capZ - 0.25, zb + 0.45);
-    out.push(...slopedMember(pt(u, t0, zaTop), pt(u, t1, zbTop), 0.05, 0.05, 'frame', STEEL));
-    out.push(...slopedMember(pt(u, t0, zaMid), pt(u, t1, zbMid), 0.03, 0.03, 'frame', STEEL));
-    const len = Math.abs(t1 - t0);
-    const k = Math.max(1, Math.round(len / 1.0));
-    for (let i = 0; i <= k; i++) {
-      const t = t0 + ((t1 - t0) * i) / k;
-      const z = za + ((zb - za) * i) / k;
-      const zt = Math.min(capZ, z + 0.9);
-      const q = toPlan(u, t);
-      if (zt > z + 0.05) out.push(...box(q.x - 0.02, q.y - 0.02, z, q.x + 0.02, q.y + 0.02, zt, 'frame', STEEL, 2));
+  const post = (u: number, t: number, z: number, zt: number) => {
+    const q = toPlan(u, t);
+    out.push(...box(q.x - 0.02, q.y - 0.02, z, q.x + 0.02, q.y + 0.02, zt, 'frame', STEEL, 2));
+  };
+  /** Rail beside a flight of `count` steps of going `g` from t0 (dir -1: back towards the start), rising from za. */
+  const flightRail = (u: number, t0: number, dir: 1 | -1, g: number, count: number, za: number) => {
+    const sloped = (count - 1) * g;
+    const at = (d: number) => t0 + dir * d;
+    const nosing = (d: number) => za + r + (Math.min(d, sloped) / g) * r;
+    for (const [h, size] of [[0.9, 0.05], [0.45, 0.03]]) {
+      if (count > 1) out.push(...slopedMember(pt(u, at(0), nosing(0) + h), pt(u, at(sloped), nosing(sloped) + h), size, size, 'frame', STEEL));
+      out.push(...slopedMember(pt(u, at(sloped), nosing(sloped) + h), pt(u, at(sloped + g), nosing(sloped) + h), size, size, 'frame', STEEL));
     }
+    // Posts in the middle of the first and last treads, and evenly between.
+    const k = Math.max(1, Math.round(sloped / 1.0));
+    for (let i = 0; i <= k; i++) {
+      const step = Math.round(((count - 1) * i) / k);
+      const d = (step + 0.5) * g;
+      post(u, at(d), za + (step + 1) * r, nosing(d) + 0.88);
+    }
+  };
+  /** Level rail along the side of a half landing. */
+  const levelRail = (u: number, t0: number, t1: number, z: number) => {
+    out.push(...slopedMember(pt(u, t0, z + 0.9), pt(u, t1, z + 0.9), 0.05, 0.05, 'frame', STEEL));
+    out.push(...slopedMember(pt(u, t0, z + 0.45), pt(u, t1, z + 0.45), 0.03, 0.03, 'frame', STEEL));
   };
   const landingRail = (t: number, u0: number, u1: number, z: number) => {
     const a = toPlan(u0, t);
@@ -261,18 +269,18 @@ export function stairFaces(s: FloorLevel['stairs'][number], z0: number, rise: nu
     }
     // Both sides of each flight (the well between them and the outer edges), and all three outer edges of the half landing.
     const zl = z0 + n1 * r;
-    flightRail(edge, 0, run, z0, zl);
-    flightRail(half - edge, 0, run, z0, zl);
-    flightRail(half + edge, run, 0, zl, z0 + n * r);
-    flightRail(U - edge, run, 0, zl, z0 + n * r);
-    flightRail(edge, run, T - edge, zl, zl);
-    flightRail(U - edge, run, T - edge, zl, zl);
+    flightRail(edge, 0, 1, g1, n1, z0);
+    flightRail(half - edge, 0, 1, g1, n1, z0);
+    flightRail(half + edge, run, -1, g2, n2, zl);
+    flightRail(U - edge, run, -1, g2, n2, zl);
+    levelRail(edge, run, T - edge, zl);
+    levelRail(U - edge, run, T - edge, zl);
     landingRail(T - edge, edge, U - edge, zl);
   } else {
     const g = T / n;
     for (let k = 0; k < n; k++) block(0, U, k * g, (k + 1) * g, z0 + Math.max(0, (k + 1) * r - waist - r), z0 + (k + 1) * r);
-    flightRail(edge, 0, T, z0, z0 + rise);
-    flightRail(U - edge, 0, T, z0, z0 + rise);
+    flightRail(edge, 0, 1, g, n, z0);
+    flightRail(U - edge, 0, 1, g, n, z0);
   }
   return out;
 }
