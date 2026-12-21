@@ -348,9 +348,16 @@ function glassRailingFaces(outline: MultiPolygon, z: number, skip: (a: { x: numb
 /**
  * Railings round the open edges of an upper floor's balconies and terraces: steel posts at no
  * more than 1.5 m, top and bottom rails and vertical bars with gaps under 100 mm, 1.1 m high, set
- * 50 mm in from the slab edge. Edges against a wall (the building, or a parapet) have none.
+ * 50 mm in from the slab edge. Edges against a wall (the building, or a parapet) have none, and
+ * neither does the stretch where a stair from the floor below arrives.
  */
-function balconyRailingFaces(level: FloorLevel): Face[] {
+function balconyRailingFaces(level: FloorLevel, stairsBelow: FloorLevel['stairs'] = []): Face[] {
+  const arrivals = stairsBelow.map((s) => {
+    const f = stairFootprint(s);
+    const horiz = f.arrival === 'N' || f.arrival === 'S';
+    const at = f.arrival === 'N' ? f.y0 : f.arrival === 'S' ? f.y1 : f.arrival === 'W' ? f.x0 : f.x1;
+    return { horiz, at, span: (horiz ? [f.x0, f.x1] : [f.y0, f.y1]) as [number, number] };
+  });
   const out: Face[] = [];
   const H = 1.1;
   const inset = 0.05;
@@ -389,6 +396,7 @@ function balconyRailingFaces(level: FloorLevel): Face[] {
           if (vert && Math.abs(p.x - at) < 0.05 && Math.abs(q.x - at) < 0.05) cover.push([Math.min(p.y, q.y), Math.max(p.y, q.y)]);
         }
       }
+      for (const st of arrivals) if (st.horiz === horiz && Math.abs(st.at - at) < 0.1) cover.push(st.span);
       cover.sort((p, q) => p[0] - q[0]);
       const free: [number, number][] = [];
       let cur = lo0;
@@ -754,14 +762,29 @@ function roofFaces(model: BuildingProject, top: FloorLevel, eaveZ: number): { fa
 
       if (sec.type === 'shed') {
         const dir = sec.slopeTo ?? 'S';
+        // The walls are carried up to the roof: the high side and both sloping sides are closed
+        // from the eave level up to the underside of the roof, along the walls' line.
+        const zAt = (x: number, y: number) =>
+          ez + sTan * (dir === 'S' ? sy1 - y : dir === 'N' ? y - sy0 : dir === 'E' ? sx1 - x : x - sx0);
+        const c = [v(sec.x0, sec.y0, 0), v(sec.x1, sec.y0, 0), v(sec.x1, sec.y1, 0), v(sec.x0, sec.y1, 0)];
+        for (let k = 0; k < 4; k++) {
+          const a = c[k];
+          const b2 = c[(k + 1) % 4];
+          const za = zAt(a.x, a.y);
+          const zb = zAt(b2.x, b2.y);
+          if (za < ez + 0.02 && zb < ez + 0.02) continue;
+          const dx = b2.x - a.x;
+          const dy = b2.y - a.y;
+          const L = Math.hypot(dx, dy) || 1;
+          const n = v(dy / L, -dx / L, 0);
+          const quad = [v(a.x, a.y, ez), v(b2.x, b2.y, ez), v(b2.x, b2.y, zb), v(a.x, a.y, za)];
+          faces.push({ kind: 'wall', fill: wallFill, order: 1, n, pts: quad });
+          faces.push({ kind: 'wall', fill: wallFill, order: 1, n: v(-n.x, -n.y, 0), pts: [...quad].reverse() });
+        }
         if (dir === 'S') {
           const hz = ez + sD * sTan;
           maxRidge = Math.max(maxRidge, hz);
           plane([v(sx0, sy1, ez), v(sx1, sy1, ez), v(sx1, sy0, hz), v(sx0, sy0, hz)], sMat, sFill);
-          for (const x of [sec.x0, sec.x1]) {
-            const pts = [v(x, sec.y1, ez), v(x, sec.y0, ez), v(x, sec.y0, ez + (sec.y1 - sec.y0 + soh) * sTan)];
-            faces.push({ kind: 'wall', pts: x === sec.x0 ? pts : [...pts].reverse(), n: v(x === sec.x0 ? -1 : 1, 0, 0), fill: wallFill, order: 1 });
-          }
           faces.push(...box(sx0, sy1 - 0.02, ez - fasciaH, sx1, sy1, ez, 'fascia', '#FFFFFF', 3));
         } else if (dir === 'N') {
           const hz = ez + sD * sTan;
@@ -1376,7 +1399,7 @@ export function buildFrame(model: BuildingProject): BuildingFrame {
   let eaveZ = 3;
   model.levels.forEach((lvl, i) => {
     faces.push(...wallFaces(lvl, pal));
-    if (i > 0) faces.push(...balconyRailingFaces(lvl));
+    if (i > 0) faces.push(...balconyRailingFaces(lvl, model.levels[i - 1].stairs));
     const top = lvl.elevation + Math.max(...lvl.walls.map((w) => w.height), 2.8);
     eaveZ = Math.max(eaveZ, top);
     if (i > 0) {
