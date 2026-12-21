@@ -1,4 +1,5 @@
 import { structuralDesign } from '../../../engine/structure';
+import { roofFraming } from '../model3d/framing';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import { getRoofStructure, ROOF_STRUCTURE_META, type BuildingProject } from '../../../model/types';
@@ -896,6 +897,8 @@ function SectionDetails({ p, info, textSize, notes: showNotes }: { p: Placed; in
       const mid = (wl + wr) / 2;
       const st = ROOF_STRUCTURE_META[getRoofStructure(info.model.roof).system];
       const cfg = getRoofStructure(info.model.roof);
+      // Sections are set out between their own walls.
+      const spacing = info.model.roof.sections?.length ? roofFraming(info.model)?.spacing ?? cfg.spacing : cfg.spacing;
       const ceil = plate + st.plate.d - 0.02;
       // The structure itself comes from the 3D model behind the cut; the ceiling is drawn here.
       out.push(<line key="ceil" x1={wl} y1={y(ceil)} x2={wr} y2={y(ceil)} stroke={INK} strokeWidth={1.1} />);
@@ -904,7 +907,7 @@ function SectionDetails({ p, info, textSize, notes: showNotes }: { p: Placed; in
       const notes = [
         { t: info.notes.roof ?? 'Roof covering to specification', at: { u: wl + (mid - wl) * 0.35, z: roofAt(wl + (mid - wl) * 0.35) }, side: -1, row: 1 },
         { t: `${st.purlin.name} purlins at ${Math.round(cfg.purlinSpacing * 1000)} c/c`, at: { u: wl + (mid - wl) * 0.62, z: roofAt(wl + (mid - wl) * 0.62) - 0.08 }, side: -1, row: 0 },
-        { t: `${st.label}: ${st.chord.name} at ${Math.round(cfg.spacing * 1000)} c/c`, at: { u: mid + (wr - mid) * 0.45, z: (plate + chord(mid + (wr - mid) * 0.45)) / 2 }, side: 1, row: 1 },
+        { t: `${st.label}: ${st.chord.name} at ${Math.round(spacing * 1000)} c/c`, at: { u: mid + (wr - mid) * 0.45, z: (plate + chord(mid + (wr - mid) * 0.45)) / 2 }, side: 1, row: 1 },
         { t: `Gypsum ceiling board on ${st.kind === 'truss' ? 'battens under bottom chords' : `${st.joist.name}s`}; ${st.plate.name} on walls`, at: { u: mid + (wr - mid) * 0.7, z: ceil }, side: 1, row: 0 },
       ];
       for (const [i, nt] of (showNotes ? notes : []).entries()) {

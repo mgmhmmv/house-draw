@@ -10,6 +10,7 @@ import { getSolarConfig } from '../model/types';
 import { computePlumbingRiser } from './mepEngine';
 import { structuralDesign, type Quantity } from './structure';
 import { siteLayout } from '../app/drawing/model3d/site';
+import { roofParts } from './roofParts';
 import { framingQuantities, roofFraming } from '../app/drawing/model3d/framing';
 
 export interface ContractRate {
@@ -286,7 +287,9 @@ export function contractBoq(m: BuildingProject): ContractBoq {
   /* Roof, site and mains */
   const top = m.levels.length - 1;
   if (m.roof.type !== 'flat') {
-    const area = st.roof.area / Math.max(0.5, Math.cos((m.roof.pitchDeg * Math.PI) / 180));
+    // A sectioned roof: each pitched section along its own slope. Level slabs are measured with the concrete.
+    const parts = roofParts(m);
+    const area = parts.length ? parts.reduce((t, p) => t + (p.pitched ? p.slopeArea : 0), 0) : st.roof.area / Math.max(0.5, Math.cos((m.roof.pitchDeg * Math.PI) / 180));
     put('roof_frame', top, area);
     put('roof_cover', top, area);
     try {
@@ -296,8 +299,8 @@ export function contractBoq(m: BuildingProject): ContractBoq {
       /* measured by area */
     }
     const e = st.roof.eave;
-    const per = m.roof.type === 'hip' ? 2 * (e.x1 - e.x0 + e.y1 - e.y0) : 2 * Math.max(e.x1 - e.x0, e.y1 - e.y0);
-    if (m.roof.gutterEnabled ?? true) put('gutter', top, per + (m.roof.downpipeCount ?? 4) * (m.levels[top].elevation + 3));
+    const per = parts.length ? parts.reduce((t, p) => t + p.eaveLength, 0) : m.roof.type === 'hip' ? 2 * (e.x1 - e.x0 + e.y1 - e.y0) : 2 * Math.max(e.x1 - e.x0, e.y1 - e.y0);
+    if ((m.roof.gutterEnabled ?? true) && per > 0) put('gutter', top, per + (m.roof.downpipeCount ?? 4) * (m.levels[top].elevation + 3));
   }
   if (m.site?.boundary) {
     const s = siteLayout(m);

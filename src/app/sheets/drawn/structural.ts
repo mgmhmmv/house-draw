@@ -3,7 +3,8 @@
  * framing plan for every floor, the roof load plan, schedules, typical details and design basis.
  */
 import { getRoofStructure, ROOF_STRUCTURE_META, type BuildingProject } from '../../../model/types';
-import { MAT, structuralDesign, type BeamSpan, type StructuralDesign } from '../../../engine/structure';
+import { clipToBox, partOver } from '../../../engine/roofParts';
+import { MAT, structuralDesign, type BeamSpan, type RoofPartLoads, type StructuralDesign } from '../../../engine/structure';
 import { CPI } from '../../../engine/climate';
 import { ventilationSchedule, type VentRow } from '../../../engine/compliance';
 import { rainwaterDesign } from '../../../engine/rainwater';
@@ -566,16 +567,18 @@ function framingPage(model: BuildingProject, d: StructuralDesign, i: number): Dr
   const top = i === model.levels.length - 1;
   const pitched = model.roof.type !== 'flat';
   const roof = top && pitched;
+  // Each roof section's trusses are on the plan of the floor that carries them.
+  const trusses = d.roof.parts.filter((q) => (q.part ? q.part.level === i : roof)).flatMap((q) => q.trusses);
   const legend: LegendEntry[] = [
     { sym: 'line', color: INK, weight: 0.3, label: roof ? 'RC ring or tie beam (RB), width × depth' : 'RC beam under the slab, width × depth' },
     { sym: 'column', tag: 'C1', label: 'RC column below' },
-    ...(roof ? [{ sym: 'line', color: INK2, weight: 0.2, dash: '1.6 0.5 0.3 0.5', label: `Roof ${ROOF_STRUCTURE_META[getRoofStructure(model.roof).system].kind}, see roof load plan` } as LegendEntry] : [{ sym: 'arrow', tag: 'S1.1', label: 'Slab panel: main (short) span, mark and thickness' } as LegendEntry]),
+    ...(roof ? [{ sym: 'line', color: INK2, weight: 0.2, dash: '1.6 0.5 0.3 0.5', label: `Roof ${ROOF_STRUCTURE_META[getRoofStructure(model.roof).system].kind}, see roof load plan` } as LegendEntry] : [{ sym: 'arrow', tag: 'S1.1', label: 'Slab panel: main (short) span, mark and thickness' } as LegendEntry, ...(trusses.length ? [{ sym: 'line', color: INK2, weight: 0.2, dash: '1.6 0.5 0.3 0.5', label: `Roof ${ROOF_STRUCTURE_META[getRoofStructure(model.roof).system].kind}, see roof load plan` } as LegendEntry] : [])]),
     { sym: 'bubble', tag: 'A', label: 'Structural grid line' },
     { sym: 'dim', label: 'Dimension in millimetres' },
   ];
   const M = place(model);
   const p: string[] = [walls(model, i, M, '#F1EFEA')];
-  if (roof) for (const t of d.roof.trusses) p.push(L(M.X(t.a.x), M.Y(t.a.y), M.X(t.b.x), M.Y(t.b.y), INK2, 0.18, '1.6 0.5 0.3 0.5'));
+  for (const t of trusses) p.push(L(M.X(t.a.x), M.Y(t.a.y), M.X(t.b.x), M.Y(t.b.y), INK2, 0.18, '1.6 0.5 0.3 0.5'));
   p.push(gridLines(model, M));
   // Double-headed span arrows; a diagonal cross marks the stair opening.
   for (const s of d.slabs[i] ?? []) {
@@ -605,11 +608,29 @@ function framingPage(model: BuildingProject, d: StructuralDesign, i: number): Dr
 
 const ZC: Record<string, string> = { F: '#E9A79C', G: '#F2CBA6', H: '#F6EFD8', J: '#D9E6C8', I: '#EAF1E4' };
 
+/** Top-floor decks and terraces with no roof section over them. */
+function openDecks(model: BuildingProject): { x0: number; x1: number; y0: number; y1: number }[] {
+  const i = model.levels.length - 1;
+  return model.levels[i].rooms
+    .filter((q) => q.category === 'balcony' || q.category === 'porch')
+    .map((q) => ({ x0: Math.min(...q.polygon.map((c) => c.x)), x1: Math.max(...q.polygon.map((c) => c.x)), y0: Math.min(...q.polygon.map((c) => c.y)), y1: Math.max(...q.polygon.map((c) => c.y)) }))
+    .filter((b) => !partOver(model, i, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }));
+}
+const sectionName = (q: RoofPartLoads) => (q.part!.pitched ? `${{ hip: 'hip', gable: 'gable', shed: 'mono-pitch', flat: '' }[q.part!.shape]} ${Math.round(q.part!.pitchDeg * 10) / 10}°` : 'level RC slab');
+
 function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
   const r = d.roof;
+  // One roof over the whole floor, or each section of a sectioned roof on its own.
+  const sectioned = !!r.parts[0].part;
+  const pitched = r.parts.filter((q) => q.pitched);
+  const slabs = sectioned ? r.parts.filter((q) => !q.pitched) : [];
+  const zoned = pitched.length ? pitched : r.parts;
+  const decks = sectioned ? openDecks(model) : [];
   const legend: LegendEntry[] = [
-    ...(['F', 'G', 'H', ...(r.cpe.ridge ? ['J'] : [])] as ('F' | 'G' | 'H' | 'J')[]).map((z) => ({ sym: 'chip', tag: z, color: { F: '#B5483A', G: '#B7742B', H: '#8C7A3C', J: '#5E7F43' }[z], label: `${{ F: 'Corner', G: 'Edge', H: 'General', J: 'Ridge' }[z]} zone: net suction ${r.zone[z].toFixed(2)} kN/m²` }) as LegendEntry),
+    ...(['F', 'G', 'H', ...(zoned.some((q) => q.cpe.ridge) ? ['J'] : [])] as ('F' | 'G' | 'H' | 'J')[]).map((z) => ({ sym: 'chip', tag: z, color: { F: '#B5483A', G: '#B7742B', H: '#8C7A3C', J: '#5E7F43' }[z], label: `${{ F: 'Corner', G: 'Edge', H: 'General', J: 'Ridge' }[z]} zone: net suction ${[...new Set(zoned.filter((q) => z !== 'J' || q.cpe.ridge).map((q) => q.zone[z].toFixed(2)))].join(' / ')} kN/m²` }) as LegendEntry),
     ...(r.pitched ? [{ sym: 'line', color: INK, weight: 0.3, label: 'Truss with its mark; net design uplift at each end (kN)' } as LegendEntry] : []),
+    ...(slabs.length ? [{ sym: 'chip', tag: 'RC', color: INK3, label: 'Level RC slab: no trusses, its own weight holds it down' } as LegendEntry] : []),
+    ...(decks.length ? [{ sym: 'line', color: INK3, weight: 0.2, dash: '0.8 0.8', label: 'Open deck: no roof over it' } as LegendEntry] : []),
     { sym: 'dashed', color: INK2, label: 'Wall line below (ring beam)' },
     { sym: 'bubble', tag: 'A', label: 'Structural grid line' },
   ];
@@ -622,7 +643,7 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
     ['Sb (coast, country)', `${w.sb.toFixed(2)} at He = ${w.h.toFixed(1)} m`],
     ['Effective speed Ve', `${w.ve.toFixed(1)} m/s`],
     ['Dynamic pressure qs', `${w.q.toFixed(2)} kN/m²`],
-    ['Cpe F / G / H', `${r.cpe.zone.F.toFixed(2)} / ${r.cpe.zone.G.toFixed(2)} / ${r.cpe.zone.H.toFixed(2)}`],
+    ...zoned.map((q): [string, string] => [`Cpe F / G / H${zoned.length > 1 ? `, section ${q.part!.no}` : ''}`, `${q.cpe.zone.F.toFixed(2)} / ${q.cpe.zone.G.toFixed(2)} / ${q.cpe.zone.H.toFixed(2)}`]),
     ['Cpi', `+${CPI.up} / ${CPI.down}`],
     ['Eaves overhang, net up', `${r.overhang.toFixed(2)} kN/m²`],
     ['Downward', `${r.positive.toFixed(2)} kN/m²`],
@@ -633,11 +654,18 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
   const b2 = dataBox(A.x + 90, ty, 92, 'Roof loads and fixing', [
     ['Dead', `${r.dead.toFixed(2)} kN/m² on plan`],
     ['Imposed', `${r.imposed.toFixed(2)} kN/m² (BS 6399-3)`],
-    ['Roof area', `${r.area.toFixed(1)} m²`],
-    ['Total dead / imposed / uplift', `${r.total.dead.toFixed(0)} / ${r.total.imposed.toFixed(0)} / ${r.total.uplift.toFixed(0)} kN`],
+    ...(sectioned
+      ? r.parts.flatMap((q): [string, string][] => [
+          [`Section ${q.part!.no}, ${sectionName(q)}`, `${q.area.toFixed(1)} m² on plan`],
+          ['Total dead / imposed / uplift', `${q.total.dead.toFixed(0)} / ${q.total.imposed.toFixed(0)} / ${q.total.uplift.toFixed(0)} kN`],
+        ])
+      : ([
+          ['Roof area', `${r.area.toFixed(1)} m²`],
+          ['Total dead / imposed / uplift', `${r.total.dead.toFixed(0)} / ${r.total.imposed.toFixed(0)} / ${r.total.uplift.toFixed(0)} kN`],
+        ] as [string, string][])),
     ...(r.pitched
       ? ([
-          ['Structure', `${meta.label} at ${mm(st.spacing)} c/c`],
+          ['Structure', `${meta.label} at ${sectioned ? [...new Set(pitched.map((q) => mm(q.spacing!)))].join(' / ') : mm(st.spacing)} c/c`],
           ['Holding down, each end', r.strap],
           ['Wall plate', 'M12 A4-70 at 1200 c/c, 600 from corners'],
           ['Purlins, corner & edge zones', `${mm(r.purlin.spacingEdge)} c/c, M = ${r.purlin.momentEdge.toFixed(2)} kNm`],
@@ -651,62 +679,107 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
   };
   // The plan sits above the load tables, and takes the rest of the sheet.
   const tableH = Math.max(loadBoxes(0).h, 34) + 8;
-  const e = r.eave;
-  const W = e.x1 - e.x0;
-  const D = e.y1 - e.y0;
+  const all = [...r.parts.map((q) => q.eave), ...decks];
+  const v = { x0: Math.min(...all.map((q) => q.x0)), x1: Math.max(...all.map((q) => q.x1)), y0: Math.min(...all.map((q) => q.y0)), y1: Math.max(...all.map((q) => q.y1)) };
   const availW = A.w - 40;
   const availH = A.h - tableH - 26;
-  const scale = SCALES.filter((s) => s >= 40 && s <= 250).find((s) => (W * 1000) / s <= availW && (D * 1000) / s <= availH) ?? 250;
+  const scale = SCALES.filter((s) => s >= 40 && s <= 250).find((s) => ((v.x1 - v.x0) * 1000) / s <= availW && ((v.y1 - v.y0) * 1000) / s <= availH) ?? 250;
   const m = 1000 / scale;
-  const ox = A.x + 20 + (availW - W * m) / 2 - e.x0 * m;
-  const oy = A.y + 17 + (availH - D * m) / 2 - e.y0 * m;
+  const ox = A.x + 20 + (availW - (v.x1 - v.x0) * m) / 2 - v.x0 * m;
+  const oy = A.y + 17 + (availH - (v.y1 - v.y0) * m) / 2 - v.y0 * m;
   const M: Map2 = { X: (x) => ox + x * m, Y: (y) => oy + y * m, m, scale };
   const p: string[] = [];
-  const box = (x0: number, y0: number, x1: number, y1: number, z: string) => `<rect x="${M.X(x0).toFixed(2)}" y="${M.Y(y0).toFixed(2)}" width="${((x1 - x0) * m).toFixed(2)}" height="${((y1 - y0) * m).toFixed(2)}" fill="${ZC[z]}" stroke="${INK3}" stroke-width="0.15"/>`;
-  const k10 = Math.min(r.e / 10, W / 3, D / 3);
-  const k4x = Math.min(r.e / 4, W / 2);
-  const k4y = Math.min(r.e / 4, D / 2);
-  p.push(box(e.x0, e.y0, e.x1, e.y1, 'H'));
-  // Edge strips all round (envelope of the four wind directions), corners over them.
-  p.push(box(e.x0, e.y0, e.x1, e.y0 + k10, 'G') + box(e.x0, e.y1 - k10, e.x1, e.y1, 'G') + box(e.x0, e.y0, e.x0 + k10, e.y1, 'G') + box(e.x1 - k10, e.y0, e.x1, e.y1, 'G'));
-  for (const [cx, sx] of [[e.x0, 1], [e.x1, -1]] as const)
-    for (const [cy, sy] of [[e.y0, 1], [e.y1, -1]] as const) {
-      const seg = (w: number, h: number) => box(Math.min(cx, cx + sx * w), Math.min(cy, cy + sy * h), Math.max(cx, cx + sx * w), Math.max(cy, cy + sy * h), 'F');
-      p.push(seg(k4x, k10) + seg(k10, k4y));
-    }
-  if (r.cpe.ridge) {
-    const cx = (e.x0 + e.x1) / 2;
-    const cy = (e.y0 + e.y1) / 2;
-    p.push(r.alongX ? box(e.x0 + k10, cy - k10 / 2, e.x1 - k10, cy + k10 / 2, 'J') : box(cx - k10 / 2, e.y0 + k10, cx + k10 / 2, e.y1 - k10, 'J'));
-    p.push(r.alongX ? L(M.X(e.x0), M.Y(cy), M.X(e.x1), M.Y(cy), INK, 0.35) : L(M.X(cx), M.Y(e.y0), M.X(cx), M.Y(e.y1), INK, 0.35));
+  // Open decks and level slabs first, then each pitched roof over them.
+  for (const k of decks) {
+    p.push(RECT(M.X(k.x0), M.Y(k.y0), (k.x1 - k.x0) * m, (k.y1 - k.y0) * m, { fill: 'none', stroke: INK3, sw: 0.2, dash: '0.8 0.8' }));
+    const cx = M.X((k.x0 + k.x1) / 2);
+    const cy = M.Y((k.y0 + k.y1) / 2);
+    if ((k.y1 - k.y0) * m > 15 && (k.x1 - k.x0) * m > 18) p.push(T(cx, cy, 'OPEN DECK', 1.8, { w: 700, c: INK2, a: 'middle' }) + T(cx, cy + 2.6, 'no roof', 1.6, { c: INK2, a: 'middle' }));
   }
-  p.push(RECT(M.X(r.wall.x0), M.Y(r.wall.y0), (r.wall.x1 - r.wall.x0) * m, (r.wall.y1 - r.wall.y0) * m, { fill: 'none', stroke: INK2, sw: 0.25, dash: '2 1' }));
-  p.push(RECT(M.X(e.x0), M.Y(e.y0), W * m, D * m, { fill: 'none', sw: 0.4 }));
-  // Trusses, marks and the uplift at their ends.
-  const gap = r.trusses.length > 1 ? (r.alongX ? Math.abs(r.trusses[1].a.x - r.trusses[0].a.x) : Math.abs(r.trusses[1].a.y - r.trusses[0].a.y)) * m : 99;
-  const every = gap < 5.2 ? Math.ceil(5.2 / gap) : 1;
-  r.trusses.forEach((t, i) => {
-    const x = M.X(t.a.x);
-    const y = M.Y(t.a.y);
-    p.push(L(x, y, M.X(t.b.x), M.Y(t.b.y), INK, 0.22));
-    if (i % every && i !== r.trusses.length - 1) return;
-    if (r.alongX) p.push(T(x, M.Y(e.y1) + 3, t.tag, 1.6, { w: 700, a: 'middle' }) + T(x, M.Y(e.y1) + 5.2, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318', a: 'middle' }));
-    else p.push(T(M.X(e.x1) + 1.5, y + 0.3, t.tag, 1.6, { w: 700 }) + T(M.X(e.x1) + 6, y + 0.3, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318' }));
-  });
-  const zoneText = (x: number, y: number, z: 'F' | 'G' | 'H' | 'J') => `<text x="${M.X(x).toFixed(2)}" y="${(M.Y(y) + 0.8).toFixed(2)}" font-size="2" font-weight="700" fill="${INK}" text-anchor="middle" stroke="#fff" stroke-width="0.6" style="paint-order:stroke">${z} ${r.zone[z].toFixed(2)}</text>`;
-  p.push(zoneText(e.x0 + k4x / 2 + 0.2, e.y0 + k10 / 2, 'F') + zoneText((e.x0 + e.x1) / 2, e.y0 + k10 / 2, 'G') + zoneText(e.x0 + W * 0.3, e.y0 + D * 0.3, 'H'));
-  if (r.cpe.ridge) p.push(zoneText((e.x0 + e.x1) / 2, (e.y0 + e.y1) / 2, 'J'));
-  // Zone sizes.
-  p.push(L(M.X(e.x0), M.Y(e.y0) - 3, M.X(e.x0 + k4x), M.Y(e.y0) - 3, INK2, 0.15) + T(M.X(e.x0 + k4x / 2), M.Y(e.y0) - 3.8, `e/4 = ${mm(k4x)}`, 1.5, { a: 'middle' }));
-  p.push(L(M.X(e.x0) - 3, M.Y(e.y0), M.X(e.x0) - 3, M.Y(e.y0 + k10), INK2, 0.15) + T(M.X(e.x0) - 3.8, M.Y(e.y0 + k10 / 2), `e/10 = ${mm(k10)}`, 1.4, { a: 'end' }));
-  // Grid letters along the top only, from the plan.
-  for (const a of model.grid.xAxes) p.push(L(M.X(a.coord), M.Y(e.y0) - 6, M.X(a.coord), M.Y(e.y0), INK3, 0.12, '2 0.8 0.5 0.8'));
+  for (const q of slabs) {
+    const e = q.eave;
+    p.push(RECT(M.X(e.x0), M.Y(e.y0), (e.x1 - e.x0) * m, (e.y1 - e.y0) * m, { fill: '#ECEDEF', sw: 0.3 }));
+    p.push(T(M.X((e.x0 + e.x1) / 2), M.Y((e.y0 + e.y1) / 2), `SECTION ${q.part!.no}`, 1.7, { w: 700, a: 'middle' }) + T(M.X((e.x0 + e.x1) / 2), M.Y((e.y0 + e.y1) / 2) + 2.4, 'RC slab', 1.6, { c: INK2, a: 'middle' }));
+  }
+  for (const q of zoned) {
+    const e = q.eave;
+    const W = e.x1 - e.x0;
+    const D = e.y1 - e.y0;
+    // A section that is one plane of a larger roof need not be square: its zones stop at its edge.
+    const shape = q.part?.outline;
+    const square = !shape || shape.every((c) => (c.x < e.x0 + 1e-6 || c.x > e.x1 - 1e-6) && (c.y < e.y0 + 1e-6 || c.y > e.y1 - 1e-6));
+    const poly = (pts: { x: number; y: number }[], fill: string, stroke: string, sw: number) => (pts.length < 3 ? '' : `<polygon points="${pts.map((c) => `${M.X(c.x).toFixed(2)},${M.Y(c.y).toFixed(2)}`).join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`);
+    const box = (x0: number, y0: number, x1: number, y1: number, z: string) => !square ? poly(clipToBox(shape!, { x0, x1, y0, y1 }), ZC[z], INK3, 0.15) : `<rect x="${M.X(x0).toFixed(2)}" y="${M.Y(y0).toFixed(2)}" width="${((x1 - x0) * m).toFixed(2)}" height="${((y1 - y0) * m).toFixed(2)}" fill="${ZC[z]}" stroke="${INK3}" stroke-width="0.15"/>`;
+    const k10 = Math.min(q.e / 10, W / 3, D / 3);
+    const k4x = Math.min(q.e / 4, W / 2);
+    const k4y = Math.min(q.e / 4, D / 2);
+    p.push(box(e.x0, e.y0, e.x1, e.y1, 'H'));
+    // Edge strips all round (envelope of the four wind directions), corners over them.
+    p.push(box(e.x0, e.y0, e.x1, e.y0 + k10, 'G') + box(e.x0, e.y1 - k10, e.x1, e.y1, 'G') + box(e.x0, e.y0, e.x0 + k10, e.y1, 'G') + box(e.x1 - k10, e.y0, e.x1, e.y1, 'G'));
+    for (const [cx, sx] of [[e.x0, 1], [e.x1, -1]] as const)
+      for (const [cy, sy] of [[e.y0, 1], [e.y1, -1]] as const) {
+        const seg = (w: number, h: number) => box(Math.min(cx, cx + sx * w), Math.min(cy, cy + sy * h), Math.max(cx, cx + sx * w), Math.max(cy, cy + sy * h), 'F');
+        p.push(seg(k4x, k10) + seg(k10, k4y));
+      }
+    if (q.cpe.ridge) {
+      const cx = (e.x0 + e.x1) / 2;
+      const cy = (e.y0 + e.y1) / 2;
+      p.push(q.alongX ? box(e.x0 + k10, cy - k10 / 2, e.x1 - k10, cy + k10 / 2, 'J') : box(cx - k10 / 2, e.y0 + k10, cx + k10 / 2, e.y1 - k10, 'J'));
+      p.push(q.alongX ? L(M.X(e.x0), M.Y(cy), M.X(e.x1), M.Y(cy), INK, 0.35) : L(M.X(cx), M.Y(e.y0), M.X(cx), M.Y(e.y1), INK, 0.35));
+    }
+    p.push(RECT(M.X(q.wall.x0), M.Y(q.wall.y0), (q.wall.x1 - q.wall.x0) * m, (q.wall.y1 - q.wall.y0) * m, { fill: 'none', stroke: INK2, sw: 0.25, dash: '2 1' }));
+    p.push(square ? RECT(M.X(e.x0), M.Y(e.y0), W * m, D * m, { fill: 'none', sw: 0.4 }) : poly(shape!, 'none', INK, 0.4));
+    // Trusses, marks and the uplift at their ends.
+    const gap = q.trusses.length > 1 ? (q.alongX ? Math.abs(q.trusses[1].a.x - q.trusses[0].a.x) : Math.abs(q.trusses[1].a.y - q.trusses[0].a.y)) * m : 99;
+    const every = gap < 5.2 ? Math.ceil(5.2 / gap) : 1;
+    q.trusses.forEach((t, i) => {
+      const x = M.X(t.a.x);
+      const y = M.Y(t.a.y);
+      p.push(L(x, y, M.X(t.b.x), M.Y(t.b.y), INK, 0.22));
+      if (i % every && i !== q.trusses.length - 1) return;
+      if (q.alongX) p.push(T(x, M.Y(e.y1) + 3, t.tag, 1.6, { w: 700, a: 'middle' }) + T(x, M.Y(e.y1) + 5.2, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318', a: 'middle' }));
+      else p.push(T(M.X(e.x1) + 1.5, y + 0.3, t.tag, 1.6, { w: 700 }) + T(M.X(e.x1) + 6, y + 0.3, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318' }));
+    });
+    const zoneText = (x: number, y: number, z: 'F' | 'G' | 'H' | 'J') => `<text x="${M.X(x).toFixed(2)}" y="${(M.Y(y) + 0.8).toFixed(2)}" font-size="2" font-weight="700" fill="${INK}" text-anchor="middle" stroke="#fff" stroke-width="0.6" style="paint-order:stroke">${z} ${q.zone[z].toFixed(2)}</text>`;
+    p.push(zoneText(e.x0 + k4x / 2 + 0.2, e.y0 + k10 / 2, 'F') + zoneText((e.x0 + e.x1) / 2, e.y0 + k10 / 2, 'G') + zoneText(e.x0 + W * 0.3, e.y0 + D * 0.3, 'H'));
+    if (q.part) {
+      // Which section this is, and which way the water runs.
+      const cx = (e.x0 + e.x1) / 2;
+      const cy = (e.y0 + e.y1) / 2;
+      p.push(`<text x="${M.X(cx).toFixed(2)}" y="${(M.Y(cy) + (q.cpe.ridge ? 6 : 0)).toFixed(2)}" font-size="2" font-weight="700" fill="${INK}" text-anchor="middle" stroke="#fff" stroke-width="0.8" style="paint-order:stroke">${`Section ${q.part.no}, ${sectionName(q)}`.toUpperCase()}</text>`);
+      const to = q.part.slopeTo;
+      if (to) {
+        const [dx, dy] = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] }[to];
+        const x = M.X(cx);
+        const y = M.Y(cy) + (dy > 0 ? 3 : dy < 0 ? -5 : 5);
+        const tip = [x + dx * 7, y + dy * 7];
+        p.push(L(x, y, tip[0], tip[1], INK, 0.3) + PL([[tip[0] - dx * 1.6 - dy * 0.8, tip[1] - dy * 1.6 - dx * 0.8], [tip[0], tip[1]], [tip[0] - dx * 1.6 + dy * 0.8, tip[1] - dy * 1.6 + dx * 0.8]], INK, 0.3));
+      }
+    }
+    if (q.cpe.ridge) p.push(zoneText((e.x0 + e.x1) / 2, (e.y0 + e.y1) / 2, 'J'));
+    // Zone sizes.
+    p.push(L(M.X(e.x0), M.Y(e.y0) - 3, M.X(e.x0 + k4x), M.Y(e.y0) - 3, INK2, 0.15) + T(M.X(e.x0 + k4x / 2), M.Y(e.y0) - 3.8, `e/4 = ${mm(k4x)}`, 1.5, { a: 'middle' }));
+    p.push(L(M.X(e.x0) - 3, M.Y(e.y0), M.X(e.x0) - 3, M.Y(e.y0 + k10), INK2, 0.15) + T(M.X(e.x0) - 3.8, M.Y(e.y0 + k10 / 2), `e/10 = ${mm(k10)}`, 1.4, { a: 'end' }));
+  }
+  // Grid letters along the top, from the plan.
+  for (const a of model.grid.xAxes) p.push(L(M.X(a.coord), M.Y(v.y0) - 6, M.X(a.coord), M.Y(v.y0), INK3, 0.12, '2 0.8 0.5 0.8'));
   let lastX = -99;
   for (const a of model.grid.xAxes) {
     const x = M.X(a.coord);
     const up = x - lastX < 5.6 ? 5.4 : 0;
     lastX = up ? -99 : x;
-    p.push(CIRC(x, M.Y(e.y0) - 8.6 - up, 2.5, { sw: 0.25 }) + T(x, M.Y(e.y0) - 7.8 - up, a.label, 2.1, { w: 700, a: 'middle' }));
+    p.push(CIRC(x, M.Y(v.y0) - 8.6 - up, 2.5, { sw: 0.25 }) + T(x, M.Y(v.y0) - 7.8 - up, a.label, 2.1, { w: 700, a: 'middle' }));
+  }
+  // With roofs in several places, the numbers down the side too.
+  if (sectioned) {
+    let lastY = -99;
+    for (const a of model.grid.yAxes) {
+      const y = M.Y(a.coord);
+      if (a.coord < v.y0 - 0.5 || a.coord > v.y1 + 0.5) continue;
+      const out = y - lastY < 5.6 ? 5.4 : 0;
+      lastY = out ? -99 : y;
+      p.push(L(M.X(v.x0) - 6 - out, y, M.X(v.x0), y, INK3, 0.12, '2 0.8 0.5 0.8') + CIRC(M.X(v.x0) - 8.6 - out, y, 2.5, { sw: 0.25 }) + T(M.X(v.x0) - 8.6 - out, y + 0.8, a.label, 2.1, { w: 700, a: 'middle' }));
+    }
   }
 
   /* Loads */

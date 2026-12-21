@@ -8,6 +8,7 @@ import { useMemo } from 'react';
 import { wrap } from '../../../export/sheet';
 import type { BuildingProject, FloorLevel } from '../../../model/types';
 import { buildFrame } from '../model3d/faces';
+import { roofParts } from '../../../engine/roofParts';
 import { roofFraming } from '../model3d/framing';
 import { siteLayout } from '../model3d/site';
 import { assetFor } from '../assets/catalog';
@@ -33,6 +34,7 @@ export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingPr
   const tNote = fs(0.18, 10.5);
   const b = frame.bounds;
   const flat = model.roof.type === 'flat';
+  const parts = roofParts(model);
   const solar = frame.faces.filter((f) => f.kind === 'solar');
   const panelBoxes = solar.map((f) => ({ minX: Math.min(...f.pts.map((q) => q.x)), maxX: Math.max(...f.pts.map((q) => q.x)), minY: Math.min(...f.pts.map((q) => q.y)), maxY: Math.max(...f.pts.map((q) => q.y)) }));
 
@@ -59,7 +61,9 @@ export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingPr
         }
       }
     }
-    return { pts: pl.pts, down, c };
+    // Sections have their own pitch.
+    const pitch = parts.length ? Math.round(((Math.atan2(h, Math.abs(n.z)) * 180) / Math.PI) * 10) / 10 : model.roof.pitchDeg;
+    return { pts: pl.pts, down, c, pitch };
   });
   const ridges = frame.ridgeEdges.filter(([a, c]) => Math.abs(a.z - c.z) < 1e-3 && Math.abs(a.z - frame.ridgeZ) < 1e-3);
   const dimY = b.maxY + 1.1;
@@ -131,7 +135,7 @@ export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingPr
             <line x1={a.x} y1={a.y} x2={e.x} y2={e.y} stroke={INK} strokeWidth={WEIGHT.light} vectorEffect={NS} />
             <path d={head} fill={INK} />
             <text x={t.x} y={t.y + tSmall * 0.35} fontSize={tSmall} fill={INK_2} textAnchor="middle" fontWeight={600}>
-              {model.roof.pitchDeg}°
+              {pl.pitch}°
             </text>
           </g>
         );
@@ -168,11 +172,23 @@ export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingPr
 
       {/* Ridge level */}
       {ridges.slice(0, 1).map(([a, c], i) => (
-        <text key={i} x={(a.x + c.x) / 2} y={(a.y + c.y) / 2 - 0.22} fontSize={tSmall} fontWeight={600} fill={INK} textAnchor="middle" stroke="#F3EFE7" strokeWidth={3} style={{ paintOrder: 'stroke' }}>
+        <text key={i} x={(a.x + c.x) / 2} y={(a.y + c.y) / 2 + (parts.length ? 0.12 + tSmall : -0.22) /* truss marks stand outside a section's high edge */} fontSize={tSmall} fontWeight={600} fill={INK} textAnchor="middle" stroke="#F3EFE7" strokeWidth={3} style={{ paintOrder: 'stroke' }}>
           RIDGE {lvl(frame.ridgeZ)}
         </text>
       ))}
-      {!flat && (
+      {parts.map((q) =>
+        q.pitched ? (
+          // Beside the low edge, inside the roof.
+          <text key={q.no} x={q.slopeTo === 'E' ? q.eave.x1 - 0.7 : q.slopeTo === 'W' ? q.eave.x0 + 0.7 : (q.eave.x0 + q.eave.x1) / 2} y={q.slopeTo === 'N' ? q.eave.y0 + 0.1 + tSmall : q.slopeTo === 'E' || q.slopeTo === 'W' ? (q.eave.y0 + q.eave.y1) / 2 : q.eave.y1 - 0.1} fontSize={tSmall} fontWeight={600} fill={INK_2} textAnchor="middle" stroke="#F3EFE7" strokeWidth={3} style={{ paintOrder: 'stroke' }}>
+            EAVE {lvl(q.eaveZ)}
+          </text>
+        ) : (
+          <text key={q.no} x={(q.eave.x0 + q.eave.x1) / 2} y={(q.eave.y0 + q.eave.y1) / 2} fontSize={tSmall} fontWeight={600} fill={INK_2} textAnchor="middle">
+            FLAT SLAB {lvl(q.eaveZ)}
+          </text>
+        )
+      )}
+      {!flat && !parts.length && (
         <text x={(b.minX + b.maxX) / 2} y={b.maxY - 0.3} fontSize={tSmall} fontWeight={600} fill={INK_2} textAnchor="middle">
           EAVE {lvl(frame.eaveZ)}
         </text>

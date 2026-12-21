@@ -86,7 +86,9 @@ export function structureSolids(m: BuildingProject): { boxes: BoxSolid[]; slabs:
     }
     for (const b of d.beams[i] ?? []) boxes.push(beamBox(b, 'beams', i, top));
     const panels = d.slabs[i] ?? [];
-    if (i === m.levels.length - 1 && m.roof.type !== 'flat') return;
+    // Under a pitched roof only a level slab section has a slab over the top floor.
+    const pitchedTop = i === m.levels.length - 1 && m.roof.type !== 'flat';
+    if (pitchedTop && !panels.length) return;
     const base = panels.length ? Math.min(...panels.map((p) => p.h)) : 130;
     const roofOnly = i === m.levels.length - 1;
     for (const r of l.rooms) {
@@ -96,7 +98,7 @@ export function structureSolids(m: BuildingProject): { boxes: BoxSolid[]; slabs:
       const p = panels.find((q) => mid.x > q.box.x0 && mid.x < q.box.x1 && mid.y > q.box.y0 && mid.y < q.box.y1);
       const stairRoom = l.stairs.length > 0 && l.stairs.some((s) => { const a = s.direction === 'N' || s.direction === 'S'; return s.origin.x > Math.min(...xs) - 0.3 && s.origin.x + (a ? s.width : s.length) < Math.max(...xs) + 0.3 && s.origin.y > Math.min(...ys) - 0.3 && s.origin.y + (a ? s.length : s.width) < Math.max(...ys) + 0.3; });
       // A verandah beside the floor above has no slab over it.
-      if (!p && !stairRoom) continue;
+      if (!p && (pitchedTop || !stairRoom)) continue;
       const holes = roofOnly ? [] : l.stairs.map((s) => {
         const a = s.direction === 'N' || s.direction === 'S';
         const w = a ? s.width : s.length;

@@ -8,6 +8,7 @@
  * the bill of quantities all agree.
  */
 import { getRoofStructure, ROOF_STRUCTURE_META, type BuildingProject, type MemberSection, type RoofStructureMeta } from '../../../model/types';
+import { roofParts, trussLines } from '../../../engine/roofParts';
 import { buildFrame, levelBounds, type V3 } from './faces';
 
 export type MemberKind = 'plate' | 'chord' | 'web' | 'rafter' | 'ridge' | 'hip' | 'joist' | 'purlin';
@@ -97,17 +98,88 @@ function exitDistance(poly: V3[], p: { x: number; y: number }, dir: { x: number;
   return best;
 }
 
+/** One roof to frame: the whole roof, or one pitched section of it. */
+interface Bay {
+  planes: V3[][];
+  ridgeEdges: [V3, V3][];
+  eaveZ: number;
+  /** Wall box, and how far the eaves run past it. */
+  b: { minX: number; maxX: number; minY: number; maxY: number };
+  oh: number;
+  alongX: boolean;
+  hip: boolean;
+  plates: [{ x: number; y: number }, { x: number; y: number }][];
+  /** Where the trusses stand, when the roof loads set them out (sections). */
+  lines?: { s: number; t0: number; t1: number }[];
+}
+
 export function roofFraming(model: BuildingProject): RoofFraming | null {
-  if (model.roof.type === 'flat' || !model.levels.length || (model.roof.sections && model.roof.sections.length > 0)) return null;
-  const cfg = getRoofStructure(model.roof);
-  const meta = ROOF_STRUCTURE_META[cfg.system];
-  const spacing = Math.min(2.4, Math.max(0.3, cfg.spacing));
-  const purlinSpacing = Math.min(2, Math.max(0.2, cfg.purlinSpacing));
+  if (!model.levels.length) return null;
+  const parts = roofParts(model);
+  if (parts.length) {
+    const frame = buildFrame(model);
+    const near = (p: { x: number; y: number }, q: V3) => Math.hypot(p.x - q.x, p.y - q.y) < 1e-3;
+    let at = 0;
+    let n = 0;
+    const bays: RoofFraming[] = [];
+    for (const part of parts) {
+      // The covering is drawn section by section: four planes to a hip, two to a gable, else one.
+      const count = part.shape === 'hip' ? 4 : part.shape === 'gable' ? 2 : 1;
+      const planes = frame.roofPlanes.slice(at, at + count).map((p) => p.pts);
+      at += count;
+      if (!part.pitched) continue;
+      const w = part.wall;
+      const on = (v0: number, a: number, b2: number) => Math.abs(v0 - a) < 0.3 || Math.abs(v0 - b2) < 0.3;
+      const inside = (p: { x: number; y: number }) => p.x > w.x0 - 0.3 && p.x < w.x1 + 0.3 && p.y > w.y0 - 0.3 && p.y < w.y1 + 0.3;
+      const walls = model.levels[part.level].walls.filter((q) => q.isExterior && inside(q.start) && inside(q.end) && (Math.abs(q.start.x - q.end.x) < 0.05 ? on(q.start.x, w.x0, w.x1) : on(q.start.y, w.y0, w.y1)));
+      const lines = trussLines(model, part);
+      const f = frameBay(model, {
+        planes,
+        ridgeEdges: frame.ridgeEdges.filter((e) => planes.some((pl) => e.every((p) => pl.some((q) => near(p, q) && Math.abs(p.z - q.z) < 1e-3)))),
+        eaveZ: part.eaveZ,
+        b: { minX: w.x0, maxX: w.x1, minY: w.y0, maxY: w.y1 },
+        oh: part.overhang,
+        alongX: part.alongX,
+        hip: part.shape === 'hip',
+        plates: walls.map((q) => [q.start, q.end]),
+        lines,
+      });
+      if (!f) continue;
+      // Marks run straight through the sections, as on the roof load plan.
+      const first = n;
+      n += f.marks.length;
+      const members = f.members.map((m) => (m.n ? { ...m, n: m.n + first } : m));
+      const marks = f.marks.map((m, i) => ({ ...m, tag: `${m.tag[0]}${first + i + 1}` }));
+      // As set out: evenly between the walls, at no more than the spacing asked for.
+      bays.push({ ...f, members, marks, spacing: lines.length > 1 ? lines[1].s - lines[0].s : f.spacing });
+    }
+    if (!bays.length) return null;
+    return { ...bays[0], spacing: Math.max(...bays.map((q) => q.spacing)), members: bays.flatMap((q) => q.members), marks: bays.flatMap((q) => q.marks), trussCount: bays.reduce((t, q) => t + q.trussCount, 0) };
+  }
+  if (model.roof.type === 'flat') return null;
   const frame = buildFrame(model);
   const top = model.levels[model.levels.length - 1];
   const b = levelBounds(top);
   const oh = model.roof.overhang;
-  const planes = frame.roofPlanes.map((p) => planeOf(p.pts));
+  return frameBay(model, {
+    planes: frame.roofPlanes.map((p) => p.pts),
+    ridgeEdges: frame.ridgeEdges,
+    eaveZ: frame.eaveZ,
+    b,
+    oh,
+    alongX: b.maxX - b.minX + 2 * oh >= b.maxY - b.minY + 2 * oh, // ridge runs along x: trusses span y
+    hip: model.roof.type === 'hip',
+    plates: top.walls.filter((w) => w.isExterior).map((w) => [w.start, w.end]),
+  });
+}
+
+function frameBay(model: BuildingProject, frame: Bay): RoofFraming | null {
+  const cfg = getRoofStructure(model.roof);
+  const meta = ROOF_STRUCTURE_META[cfg.system];
+  const spacing = Math.min(2.4, Math.max(0.3, cfg.spacing));
+  const purlinSpacing = Math.min(2, Math.max(0.2, cfg.purlinSpacing));
+  const { b, oh, alongX } = frame;
+  const planes = frame.planes.map(planeOf);
   if (!planes.length) return null;
   const skin = (x: number, y: number) => Math.min(...planes.map((p) => p.z(x, y)));
   const members: Member[] = [];
@@ -116,15 +188,12 @@ export function roofFraming(model: BuildingProject): RoofFraming | null {
   const plateTop = frame.eaveZ + meta.plate.d;
   const gap = 0.035; // clearance under the covering, so angled member ends never show through
 
-  // Wall plates on every external wall of the top floor.
-  for (const w of top.walls.filter((w) => w.isExterior)) {
+  // Wall plates on every external wall under the roof.
+  for (const [p, q] of frame.plates) {
     const z = frame.eaveZ + meta.plate.d / 2;
-    members.push({ kind: 'plate', a: v(w.start.x, w.start.y, z), b: v(w.end.x, w.end.y, z), sec: meta.plate, up: UP });
+    members.push({ kind: 'plate', a: v(p.x, p.y, z), b: v(q.x, q.y, z), sec: meta.plate, up: UP });
   }
 
-  const W = b.maxX - b.minX + 2 * oh;
-  const D = b.maxY - b.minY + 2 * oh;
-  const alongX = W >= D; // ridge runs along x: trusses span y
   // Centreline height of a member of depth d sitting under the purlins at (x, y).
   const under = (x: number, y: number, d: number) => skin(x, y) - gap - meta.purlin.d - d / 2;
   const P = (s: number, t: number, z: number) => (alongX ? v(s, t, z) : v(t, s, z));
@@ -133,18 +202,19 @@ export function roofFraming(model: BuildingProject): RoofFraming | null {
     // Trusses across the short span, from wall to wall along the ridge, tails out to the eaves.
     const s0 = (alongX ? b.minX : b.minY) + 0.06;
     const s1 = (alongX ? b.maxX : b.maxY) - 0.06;
-    const t0 = alongX ? b.minY : b.minX;
-    const t1 = alongX ? b.maxY : b.maxX;
+    const w0 = alongX ? b.minY : b.minX;
+    const w1 = alongX ? b.maxY : b.maxX;
     const count = Math.max(2, Math.ceil((s1 - s0) / spacing) + 1);
+    // The end trusses stand just inside the verge walls.
+    const lines = frame.lines?.map((l) => ({ ...l, s: Math.min(s1, Math.max(s0, l.s)) })) ?? Array.from({ length: count }, (_, i) => ({ s: s0 + ((s1 - s0) * i) / (count - 1), t0: w0, t1: w1 }));
     const dc = meta.chord.d;
     // On a low pitch the covering is close above the wall: the truss heel drops so its top chord
     // stays under the sheeting instead of poking through it near the eaves.
-    const heelClear = Math.min(...[t0, t1].flatMap((t) => [s0, s1].map((q) => under(alongX ? q : t, alongX ? t : q, dc))));
+    const heelClear = Math.min(...[w0, w1].flatMap((t) => [s0, s1].map((q) => under(alongX ? q : t, alongX ? t : q, dc))));
     const zBot = Math.min(plateTop + dc / 2, heelClear - dc);
-    const span = t1 - t0;
-    const panels = Math.max(4, 2 * Math.round(span / 2.4));
-    for (let i = 0; i < count; i++) {
-      const s = s0 + ((s1 - s0) * i) / (count - 1);
+    for (const [i, { s, t0, t1 }] of lines.entries()) {
+      const span = t1 - t0;
+      const panels = Math.max(4, 2 * Math.round(span / 2.4));
       const n = i + 1;
       // Over the walls the top chord never drops below the bottom chord; the tails beyond the
       // walls simply follow the covering down to the fascia.
@@ -239,17 +309,17 @@ export function roofFraming(model: BuildingProject): RoofFraming | null {
       const sec = meta.ridge;
       const off = gap + meta.purlin.d + sec.d / 2;
       // Sloping edges are hips on a hip roof, verge (barge) rafters on gables and sheds.
-      const kind: MemberKind = horizontal ? 'ridge' : model.roof.type === 'hip' ? 'hip' : 'rafter';
+      const kind: MemberKind = horizontal ? 'ridge' : frame.hip ? 'hip' : 'rafter';
       members.push({ kind, a: v(a.x, a.y, a.z - off), b: v(c.x, c.y, c.z - off), sec: kind === 'rafter' ? meta.chord : sec, up: UP });
     }
     // Ceiling joists across the short span at plate level.
     const s0 = (alongX ? b.minX : b.minY) + 0.05;
     const s1 = (alongX ? b.maxX : b.maxY) - 0.05;
-    const t0 = alongX ? b.minY : b.minX;
-    const t1 = alongX ? b.maxY : b.maxX;
+    const w0 = alongX ? b.minY : b.minX;
+    const w1 = alongX ? b.maxY : b.maxX;
     const nJ = Math.max(2, Math.ceil((s1 - s0) / spacing) + 1);
-    for (let i = 0; i < nJ; i++) {
-      const s = s0 + ((s1 - s0) * i) / (nJ - 1);
+    const joists = frame.lines?.map((l) => ({ ...l, s: Math.min(s1, Math.max(s0, l.s)) })) ?? Array.from({ length: nJ }, (_, i) => ({ s: s0 + ((s1 - s0) * i) / (nJ - 1), t0: w0, t1: w1 }));
+    for (const [i, { s, t0, t1 }] of joists.entries()) {
       members.push({ kind: 'joist', a: P(s, t0, plateTop + meta.joist.d / 2), b: P(s, t1, plateTop + meta.joist.d / 2), sec: meta.joist, up: UP });
       const ma = alongX ? { x: s, y: t0 - oh } : { x: t0 - oh, y: s };
       const mb = alongX ? { x: s, y: t1 + oh } : { x: t1 + oh, y: s };

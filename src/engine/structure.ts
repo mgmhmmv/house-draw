@@ -12,6 +12,7 @@
  * discussion: an engineer must check and sign it before construction.
  */
 import { getRoofStructure, type BuildingProject, type FloorLevel, type Point2D, type Room, type StructuralColumn, type Wall, type WallMaterial } from '../model/types';
+import { clipToBox, isSectioned, partOver, polyArea, roofParts, trussLines, type RoofPart } from './roofParts';
 import { CPE_OVERHANG, CPI, roofCpe, siteClimate, windPressure, type RoofCpe, type SiteClimate, type WindPressure } from './climate';
 import { asFor, barArea, barOptions, checkColumn, columnLinks, links as linkDesign, MAT, modFactor, vc, type ColumnCase, type ColumnSection } from './rc';
 import { uid } from './geometry';
@@ -117,6 +118,12 @@ function roomLines(lvl: FloorLevel, keep: (r: Room) => boolean): Line[] {
   });
 }
 const outdoor = (r: Room) => r.category === 'porch' || r.category === 'balcony';
+const centreOf = (r: Room): Point2D => {
+  const b = boxOf(r);
+  return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+};
+/** Under a level slab section of a sectioned roof? */
+const underSlab = (m: BuildingProject, i: number, r: Room) => partOver(m, i, centreOf(r))?.pitched === false;
 
 /** A flat (slab) roof or another floor above this level? */
 const slabAbove = (m: BuildingProject, i: number) => i < m.levels.length - 1 || m.roof.type === 'flat';
@@ -125,7 +132,7 @@ const slabAbove = (m: BuildingProject, i: number) => i < m.levels.length - 1 || 
 export function beamRuns(m: BuildingProject, i: number): BeamRun[] {
   const lvl = m.levels[i];
   // Under a pitched roof only the bearing walls need a ring beam; partitions stop at the ceiling.
-  return slabAbove(m, i) ? merge([...wallLines(lvl), ...roomLines(lvl, () => true)]) : merge([...wallLines({ ...lvl, walls: lvl.walls.filter((w) => w.isExterior || w.isLoadBearing) }), ...roomLines(lvl, outdoor)]);
+  return slabAbove(m, i) ? merge([...wallLines(lvl), ...roomLines(lvl, () => true)]) : merge([...wallLines({ ...lvl, walls: lvl.walls.filter((w) => w.isExterior || w.isLoadBearing) }), ...roomLines(lvl, (r) => outdoor(r) || underSlab(m, i, r))]);
 }
 /** Longest roof tie, which carries only itself (m); the nearest beam or column is taken first. */
 const MAX_TIE = 10;
@@ -427,7 +434,7 @@ export interface TrussLoad {
   net: number;
   end: boolean;
 }
-export interface RoofLoads {
+export interface RoofPartLoads {
   pitched: boolean;
   wind: WindPressure;
   cpe: RoofCpe;
@@ -447,6 +454,16 @@ export interface RoofLoads {
   purlin: { spanM: number; spacingEdge: number; spacingMid: number; momentEdge: number; momentMid: number; capacity: number | null; note: string };
   area: number;
   total: { dead: number; imposed: number; uplift: number };
+  /** The section of a sectioned roof this is, and its truss spacing as set out (m). */
+  part?: RoofPart;
+  spacing?: number;
+}
+/**
+ * The whole roof. For a roof made of sections the figures are the main (largest pitched) section's,
+ * with every section's trusses, area and totals together; `parts` has each section on its own.
+ */
+export interface RoofLoads extends RoofPartLoads {
+  parts: RoofPartLoads[];
 }
 export interface Quantity {
   part: string;
@@ -574,9 +591,10 @@ function compute(m: BuildingProject): StructuralDesign {
   const oh = m.roof.overhang;
   const shortSide = Math.min(tb.x1 - tb.x0, tb.y1 - tb.y0) + 2 * oh;
   const rise = pitched ? (m.roof.type === 'shed' ? shortSide : shortSide / 2) * Math.tan((m.roof.pitchDeg * Math.PI) / 180) : m.roof.parapetHeight || 0;
-  const H = eaveZ + rise;
+  const parts = roofParts(m);
+  const H = parts.length ? Math.max(...parts.map((p) => p.topZ)) : eaveZ + rise;
   const wind = windPressure(climate.vb, H);
-  const roof = roofLoads(m, tb, wind, H);
+  const roof = parts.length ? sectionedRoofLoads(m, parts, wind) : roofLoads(m, tb, wind, H);
   const q = wind.q;
 
   const bearing = m.siteConditions?.bearingKPa ?? 100;
@@ -594,6 +612,9 @@ function compute(m: BuildingProject): StructuralDesign {
       const h = Math.max(0, topZ - Math.max(base, z0));
       a += h * (dirX ? b.y1 - b.y0 : b.x1 - b.x0);
     });
+    // Sections: the raised part of each; the high side of a mono-pitch is a full wall, a verge half of one.
+    if (parts.length)
+      return a + parts.reduce((t, p) => t + (p.topZ - p.eaveZ) * (dirX ? p.eave.y1 - p.eave.y0 : p.eave.x1 - p.eave.x0) * (p.shape === 'shed' && p.alongX !== dirX ? 1 : 0.5), 0);
     return a + rise * (dirX ? tb.y1 - tb.y0 : tb.x1 - tb.x0) * (pitched ? 0.5 : 1);
   };
   const CF = 1.2; // windward + leeward
@@ -757,10 +778,9 @@ function compute(m: BuildingProject): StructuralDesign {
     const isTop = i === m.levels.length - 1;
     const above = isTop ? null : m.levels[i + 1];
 
-    if (slabAbove(m, i)) {
+    if (slabAbove(m, i) || parts.length) {
       // Slab panels: one per room below.
       const sdl = isTop ? LOAD.waterproof + LOAD.services : LOAD.finishes + LOAD.services + LOAD.partitions;
-      const roofUp = isTop ? roof.zone.H : 0;
       let n = 0;
       for (const room of lvl.rooms) {
         const b = boxOf(room);
@@ -773,7 +793,7 @@ function compute(m: BuildingProject): StructuralDesign {
         // Floor above this panel, a terrace, or the roof.
         const mid = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
         const over = above?.rooms.some((r) => { const q2 = boxOf(r); return mid.x > q2.x0 && mid.x < q2.x1 && mid.y > q2.y0 && mid.y < q2.y1; });
-        if (above && !over && outdoor(room) && above.rooms.length > 0 && pitched) {
+        if (above && !over && outdoor(room) && above.rooms.length > 0 && pitched && !parts.length) {
           // A verandah beside the upper floor under its own light roof.
           const g = 0.5 + 0.0;
           spread(loads, b, lx, ly, w >= d, g, LOAD.roofNoAccess, roof.zone.H);
@@ -781,6 +801,10 @@ function compute(m: BuildingProject): StructuralDesign {
           applied.Q += LOAD.roofNoAccess * w * d;
           continue;
         }
+        // A sectioned roof: trusses carry a pitched section, and what no section covers is open to the sky.
+        const part = parts.length && !over ? partOver(m, i, mid) : undefined;
+        if (parts.length && !over && (part ? part.pitched : isTop || outdoor(room))) continue;
+        const roofUp = isTop ? (part ? roof.parts[part.no - 1].zone.H : roof.zone.H) : 0;
         const twoWay = ly / lx <= 2;
         const hReq = slabDepth(lx, ly, sdl, isTop ? (m.roof.deck ? LOAD.roofAccess : LOAD.roofNoAccess) : LOAD.floor);
         const g = stair && !isTop ? LOAD.stairDead : (hReq / 1000) * MAT.gamma + sdl;
@@ -805,7 +829,7 @@ function compute(m: BuildingProject): StructuralDesign {
         slabs[i].push({ room: room.name, mark: `S${i + 1}.${++n}`, box: b, lx: r2(lx), ly: r2(ly), twoWay, n: r2(nult), h: hReq, short: meshText(asFor(ms, 1000, dEff).As, hReq), long: meshText(asFor(ml, 1000, dEff - 10).As, hReq), top: meshText(asFor(twoWay ? beta(ly / lx, 2) * nult * lx * lx : 0.086 * nult * lx * lx, 1000, dEff).As, hReq), topLen: r2(Math.ceil((0.3 * lx) / 0.05) * 0.05), spanH: w <= d, provided: Math.round(lvl.slabThickness * 1000), ok: lvl.slabThickness * 1000 >= hReq - 1 });
       }
     }
-    if (isTop && pitched) {
+    if (isTop && pitched && !parts.length) {
       // Pitched roof: each truss bears on the outermost lines it crosses.
       // The ties between them carry no roof.
       const base0 = beamRuns(m, i).map((b) => rs.find((r) => r.h === b.h && Math.abs(r.c - b.c) < EPS && r.a <= b.a + EPS && r.b >= b.b - EPS) ?? b).filter((r) => rs.includes(r));
@@ -823,6 +847,35 @@ function compute(m: BuildingProject): StructuralDesign {
           applied.Q += t.imposed;
         }
       }
+    }
+    // Sections: each truss bears on the beams nearest its two ends.
+    for (const pl of roof.parts.filter((p) => p.part?.pitched && p.part.level === i)) {
+      const { alongX, no, wall } = pl.part!;
+      const [s0, s1] = alongX ? [wall.x0, wall.x1] : [wall.y0, wall.y1];
+      let far = 0;
+      let lost = 0;
+      for (const t of pl.trusses) {
+        const s = alongX ? t.a.x : t.a.y;
+        const half = pl.spacing! / 2;
+        const under = rs.filter((r) => r.h === alongX && s > r.a - 0.15 && s < r.b + 0.15);
+        for (const p of [t.a, t.b]) {
+          const c = alongX ? p.y : p.x;
+          const r = [...under].sort((q, w) => Math.abs(q.c - c) - Math.abs(w.c - c))[0];
+          if (!r) {
+            lost++;
+            continue;
+          }
+          if (Math.abs(r.c - c) > 0.6) far++;
+          const a = Math.max(r.a, s0, s - half);
+          const b = Math.min(r.b, s1, s + half);
+          const l = Math.max(0.05, b - a);
+          L(r.id).udl.push({ a, b, g: t.dead / l, q: t.imposed / l, u: t.uplift / l });
+          applied.G += t.dead;
+          applied.Q += t.imposed;
+        }
+      }
+      if (lost) issues.push({ text: `Roof section ${no}: ${lost} truss end${lost > 1 ? 's have' : ' has'} no beam to bear on`, ref: 'BS 8110', severity: 'fail' });
+      else if (far) issues.push({ text: `Roof section ${no}: ${far} truss end${far > 1 ? 's are' : ' is'} more than 600 mm from a beam; add a beam or wall under the end`, ref: 'BS 8110', severity: 'review' });
     }
     // Parapet or roof edge, and the walls of the floor above on their beams.
     for (const wl of above?.walls ?? []) {
@@ -1126,20 +1179,82 @@ export const roofSpacing = (m: BuildingProject) => {
   return Math.min(2.4, Math.max(0.3, s));
 };
 
+/** Roof loads of a roof over the whole top floor. */
 function roofLoads(m: BuildingProject, wall: Box, wind: WindPressure, H: number): RoofLoads {
-  const pitched = m.roof.type !== 'flat';
   const oh = m.roof.overhang;
   const eave: Box = { x0: wall.x0 - oh, x1: wall.x1 + oh, y0: wall.y0 - oh, y1: wall.y1 + oh };
   const W = eave.x1 - eave.x0;
   const D = eave.y1 - eave.y0;
   const alongX = W >= D;
-  const cpe = roofCpe(m.roof.type, m.roof.pitchDeg);
+  const pitched = m.roof.type !== 'flat';
+  const s0 = alongX ? wall.x0 : wall.y0;
+  const s1 = alongX ? wall.x1 : wall.y1;
+  const t0 = alongX ? wall.y0 : wall.x0;
+  const t1 = alongX ? wall.y1 : wall.x1;
+  const n = Math.max(2, Math.ceil((s1 - s0) / roofSpacing(m)) + 1);
+  const real = (s1 - s0) / (n - 1);
+  const lines = !pitched
+    ? []
+    : Array.from({ length: n }, (_, i): LoadLine => {
+        // A hipped end's trusses are shorter; taken as full (safe).
+        const trib = i === 0 || i === n - 1 ? real / 2 + oh : real;
+        return { s: s0 + real * i, t0, t1, inside: ((t1 - t0) / 2) * trib, outside: oh * trib };
+      });
+  const one = partLoads(m, { pitched, shape: m.roof.type, pitchDeg: m.roof.pitchDeg, material: m.roof.material, overhang: oh, eave, wall, alongX, area: W * D, H }, wind, lines, s0, s1, 1);
+  return { ...one, parts: [one] };
+}
+
+/** Roof loads section by section; trusses are numbered straight through. */
+function sectionedRoofLoads(m: BuildingProject, parts: RoofPart[], wind: WindPressure): RoofLoads {
+  let first = 1;
+  const each = parts.map((p): RoofPartLoads => {
+    const lines = trussLines(m, p).map((l): LoadLine => {
+      const strip = (b: Box) => clipToBox(p.outline, p.alongX ? { ...b, x0: Math.max(b.x0, l.s0), x1: Math.min(b.x1, l.s1) } : { ...b, y0: Math.max(b.y0, l.s0), y1: Math.min(b.y1, l.s1) });
+      // Between the walls the truss spans it; what is beyond them is eaves. Verges count with the end truss.
+      const across: Box = p.alongX ? { ...p.eave, y0: p.wall.y0, y1: p.wall.y1 } : { ...p.eave, x0: p.wall.x0, x1: p.wall.x1 };
+      const inside = polyArea(strip(across));
+      return { s: l.s, t0: l.t0, t1: l.t1, inside: inside / 2, outside: Math.max(0, polyArea(strip(p.eave)) - inside) / 2 };
+    });
+    const s0 = p.alongX ? p.wall.x0 : p.wall.y0;
+    const s1 = p.alongX ? p.wall.x1 : p.wall.y1;
+    const r = partLoads(m, { ...p, H: p.topZ }, wind, lines, s0, s1, first);
+    first += lines.length;
+    return { ...r, part: p, spacing: lines.length > 1 ? lines[1].s - lines[0].s : roofSpacing(m) };
+  });
+  const main = [...each].sort((a, b) => Number(b.pitched) - Number(a.pitched) || b.area - a.area)[0];
+  const sum = (f: (p: RoofPartLoads) => number) => r2(each.reduce((t, p) => t + f(p), 0));
+  const trusses = each.flatMap((p) => p.trusses);
+  return { ...main, trusses, strap: strapFor(trusses), area: sum((p) => p.area), total: { dead: sum((p) => p.total.dead), imposed: sum((p) => p.total.imposed), uplift: sum((p) => p.total.uplift) }, parts: each };
+}
+
+/** A truss in plan, with the roof area at each end: over its span, and beyond the wall. */
+interface LoadLine {
+  s: number;
+  t0: number;
+  t1: number;
+  inside: number;
+  outside: number;
+}
+
+function strapFor(trusses: TrussLoad[]): string {
+  const maxNet = Math.max(0, ...trusses.map((t) => t.net));
+  return maxNet <= 0 ? 'Nominal 30×2.5 mm strap' : maxNet <= 4 ? '1 no. 30×2.5 mm 316 stainless strap' : maxNet <= 8 ? '2 no. 30×2.5 mm 316 stainless straps' : maxNet <= 16 ? 'Bolted cleat with 1 no. M12 A4-70 anchor' : maxNet <= 30 ? 'Bolted cleat with 2 no. M12 A4-70 anchors' : 'Engineered holding-down detail';
+}
+
+type LoadShape = Pick<RoofPart, 'pitched' | 'shape' | 'pitchDeg' | 'material' | 'overhang' | 'eave' | 'wall' | 'alongX' | 'area'> & { H: number };
+
+function partLoads(m: BuildingProject, p: LoadShape, wind: WindPressure, lines: LoadLine[], s0: number, s1: number, first: number): RoofPartLoads {
+  const { pitched, overhang: oh, eave, wall, alongX, area, H } = p;
+  const W = eave.x1 - eave.x0;
+  const D = eave.y1 - eave.y0;
+  const cpe = roofCpe(p.shape, p.pitchDeg);
   const q = wind.q;
   const net = (c: number) => r2(q * (Math.abs(c) + CPI.up));
   const zone = { F: net(cpe.zone.F), G: net(cpe.zone.G), H: net(cpe.zone.H), I: net(cpe.zone.I), J: net(cpe.zone.J) };
-  const cos = Math.cos((m.roof.pitchDeg * Math.PI) / 180);
-  const cover = ROOF_DEAD[m.roof.material] ?? 0.15;
-  const solar = (m.solar?.enabled ?? false) ? LOAD.solar : 0;
+  const cos = Math.cos((p.pitchDeg * Math.PI) / 180);
+  const cover = ROOF_DEAD[p.material] ?? 0.15;
+  // On a sectioned roof the panels lie on the slopes, not on its level slabs.
+  const solar = (m.solar?.enabled ?? false) && (pitched || !isSectioned(m)) ? LOAD.solar : 0;
   // On plan: covering and structure along the slope, ceiling flat.
   const dead = pitched ? r2((cover + 0.15 + solar) / cos + 0.25) : r2(LOAD.waterproof + 0.15 * MAT.gamma + LOAD.services + solar);
   const imposed = pitched ? LOAD.roofNoAccess : m.roof.deck ? LOAD.roofAccess : LOAD.roofNoAccess;
@@ -1148,31 +1263,15 @@ function roofLoads(m: BuildingProject, wall: Box, wind: WindPressure, H: number)
   const trusses: TrussLoad[] = [];
   const spacing = roofSpacing(m);
   const overhang = r2(q * (Math.abs(cpe.zone.G) + CPE_OVERHANG));
-  if (pitched) {
-    const s0 = (alongX ? wall.x0 : wall.y0) + 0.0;
-    const s1 = alongX ? wall.x1 : wall.y1;
-    const t0 = alongX ? wall.y0 : wall.x0;
-    const t1 = alongX ? wall.y1 : wall.x1;
-    const span = t1 - t0;
-    const n = Math.max(2, Math.ceil((s1 - s0) / spacing) + 1);
-    const real = (s1 - s0) / (n - 1);
-    for (let i = 0; i < n; i++) {
-      const s = s0 + real * i;
-      const edge = i === 0 || i === n - 1;
-      const trib = edge ? real / 2 + oh : real;
-      const inEdge = Math.min(s - s0, s1 - s) < e / 10 + oh;
-      const p = inEdge ? zone.G : Math.max(zone.H, (zone.J * 0.2 + zone.H * 0.8));
-      // A hipped end's trusses are shorter; taken as full (safe).
-      const area = (span / 2) * trib;
-      const endOh = oh * trib;
-      const dead1 = dead * area + (dead - 0.25) * endOh;
-      const up = p * area + overhang * endOh;
-      const at2 = (t: number): Point2D => (alongX ? { x: s, y: t } : { x: t, y: s });
-      trusses.push({ tag: `T${i + 1}`, a: at2(t0), b: at2(t1), dead: r2(dead1), imposed: r2(imposed * (area + endOh)), uplift: r2(up), net: r2(Math.max(0, 1.4 * up - dead1)), end: inEdge });
-    }
-  }
-  const maxNet = Math.max(0, ...trusses.map((t) => t.net));
-  const strap = maxNet <= 0 ? 'Nominal 30×2.5 mm strap' : maxNet <= 4 ? '1 no. 30×2.5 mm 316 stainless strap' : maxNet <= 8 ? '2 no. 30×2.5 mm 316 stainless straps' : maxNet <= 16 ? 'Bolted cleat with 1 no. M12 A4-70 anchor' : maxNet <= 30 ? 'Bolted cleat with 2 no. M12 A4-70 anchors' : 'Engineered holding-down detail';
+  lines.forEach(({ s, t0, t1, inside, outside }, i) => {
+    const inEdge = Math.min(s - s0, s1 - s) < e / 10 + oh;
+    const suction = inEdge ? zone.G : Math.max(zone.H, zone.J * 0.2 + zone.H * 0.8);
+    const dead1 = dead * inside + (dead - 0.25) * outside;
+    const up = suction * inside + overhang * outside;
+    const at2 = (t: number): Point2D => (alongX ? { x: s, y: t } : { x: t, y: s });
+    trusses.push({ tag: `T${first + i}`, a: at2(t0), b: at2(t1), dead: r2(dead1), imposed: r2(imposed * (inside + outside)), uplift: r2(up), net: r2(Math.max(0, 1.4 * up - dead1)), end: inEdge });
+  });
+  const strap = strapFor(trusses);
   const st = getRoofStructure(m.roof);
   const pitchSin = st.purlinSpacing;
   const edgeP = zone.F;
@@ -1185,7 +1284,6 @@ function roofLoads(m: BuildingProject, wall: Box, wind: WindPressure, H: number)
   let spacingEdge = pitchSin;
   if (capacity) while (spacingEdge > 0.3 && mom(edgeP, spacingEdge) > capacity) spacingEdge = r2(spacingEdge - 0.05);
   else spacingEdge = r2(Math.max(0.3, Math.min(pitchSin, pitchSin * Math.min(1, (midP * 1.15) / edgeP))));
-  const area = W * D;
   const purlin = {
     spanM: L,
     spacingEdge,

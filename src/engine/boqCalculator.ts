@@ -12,6 +12,7 @@ import {
 } from '../model/types';
 import { levelBoundingBox, openingWorldCenter, polygonArea, polygonPerimeter, wallLength } from './geometry';
 import { computeHVACReport, computePlumbingRiser } from './mepEngine';
+import { roofParts } from './roofParts';
 import { framingQuantities, roofFraming } from '../app/drawing/model3d/framing';
 import { siteLayout } from '../app/drawing/model3d/site';
 
@@ -176,10 +177,14 @@ export function calculateBOQ(project: BuildingProject): BOQReport {
   // Roof calculations
   const pitchRad = (project.roof.pitchDeg * Math.PI) / 180;
   const overhang = project.roof.overhang;
+  // A roof made of sections is measured section by section; open decks have none.
+  const parts = roofParts(project);
+  const slabRoofArea = parts.reduce((t, p) => t + (p.pitched ? 0 : p.slopeArea), 0);
   const planRoofArea = (groundBB.width + overhang * 2) * (groundBB.depth + overhang * 2);
-  const slopedRoofArea =
-    project.roof.type === 'flat' ? planRoofArea : planRoofArea / Math.max(0.5, Math.cos(pitchRad));
-  const gutterLen = 2 * (groundBB.width + overhang * 2 + groundBB.depth + overhang * 2);
+  const slopedRoofArea = parts.length
+    ? parts.reduce((t, p) => t + (p.pitched ? p.slopeArea : 0), 0)
+    : project.roof.type === 'flat' ? planRoofArea : planRoofArea / Math.max(0.5, Math.cos(pitchRad));
+  const gutterLen = parts.length ? parts.reduce((t, p) => t + p.eaveLength, 0) : 2 * (groundBB.width + overhang * 2 + groundBB.depth + overhang * 2);
 
   // Finishes
   const internalPlasterArea = extWallNetArea + intWallNetArea * 2 + grossFloorArea; // walls + ceiling
@@ -225,9 +230,12 @@ export function calculateBOQ(project: BuildingProject): BOQReport {
     asphalt_shingle: 1.0,
     concrete_slab: 1.1,
   };
-  const roofCladRate = Number((r.roofCladdingPerM2 * (roofMatMultipliers[project.roof.material] ?? 1.0)).toFixed(2));
+  const cladRate = (mat: RoofMaterial) => Number((r.roofCladdingPerM2 * (roofMatMultipliers[mat] ?? 1.0)).toFixed(2));
+  const roofCladRate = cladRate(project.roof.material);
   const framing = roofFraming(project);
-  if (!framing) {
+  if (!framing && parts.length) {
+    // Level slab sections only: measured below.
+  } else if (!framing) {
     add('03.01', '03 Roofing', 'RC Flat Roof Slab Insulation & Screed', 'm²', slopedRoofArea, r.roofStructurePerM2);
   } else {
     // Measured from the framing the drawings show: members, purlins, erection, fixings.
@@ -244,7 +252,12 @@ export function calculateBOQ(project: BuildingProject): BOQReport {
     add('03.03', '03 Roofing', fm.kind === 'truss' ? 'Truss fabrication, hoisting, bracing & erection' : 'Rafter cutting, fixing & roof bracing', 'nr', fm.kind === 'truss' ? fq.trusses : fq.rafters, r.roofErectPerNr ?? (fm.kind === 'truss' ? 45 : 14));
     add('03.04', '03 Roofing', fm.material === 'timber' ? 'Hurricane straps, truss clips & galvanised fixings' : 'Cyclone brackets, tek screws & hold-down bolts', 'nr', fq.connectors, r.roofConnectorPerNr ?? 6.5);
   }
-  add('03.05', '03 Roofing', `Roof Cladding (${project.roof.material.replace(/_/g, ' ')}) & Waterproofing`, 'm²', slopedRoofArea, roofCladRate);
+  if (parts.length) {
+    const byMaterial = new Map<RoofMaterial, number>();
+    for (const p of parts) if (p.pitched) byMaterial.set(p.material, (byMaterial.get(p.material) ?? 0) + p.slopeArea);
+    [...byMaterial].forEach(([mat, area], i) => add(`03.05${i ? String.fromCharCode(96 + i) : ''}`, '03 Roofing', `Roof Cladding (${mat.replace(/_/g, ' ')}) & Waterproofing`, 'm²', area, cladRate(mat)));
+    if (slabRoofArea > 0) add('03.08', '03 Roofing', 'RC Flat Roof Slab Insulation, Screed & Waterproofing', 'm²', slabRoofArea, r.roofStructurePerM2);
+  } else add('03.05', '03 Roofing', `Roof Cladding (${project.roof.material.replace(/_/g, ' ')}) & Waterproofing`, 'm²', slopedRoofArea, roofCladRate);
   const drainage = getRoofDrainageConfig(project.roof);
   if (drainage.gutterEnabled) {
     const gutterMeta = GUTTER_PROFILE_META[drainage.gutterProfile];

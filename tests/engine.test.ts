@@ -17,6 +17,9 @@ import { waterRoutes } from '../src/engine/waterRoutes';
 import { contractBoq } from '../src/engine/contractBoq';
 import { checkProject, summariseChecks, ventilationSchedule } from '../src/engine/compliance';
 import { structuralDesign } from '../src/engine/structure';
+import { roofParts } from '../src/engine/roofParts';
+import { roofFraming } from '../src/app/drawing/model3d/framing';
+import { structuralPages } from '../src/app/sheets/drawn/structural';
 import { checkDoors, solveDoors } from '../src/engine/doors';
 import { siteClimate, windPressure } from '../src/engine/climate';
 import { gutterCapacity, pipeCapacity, rainwaterDesign } from '../src/engine/rainwater';
@@ -410,6 +413,76 @@ test('gutters and pipes match the published capacities', () => {
   assert.ok(Math.abs(pipeCapacity(100) - 10.7) < 0.2); // BS EN 12056-3 Table 8
   const m = buildFromDesign(one, meta);
   assert.ok((m.roof.downpipeCount ?? 4) >= rainwaterDesign(m).outlets);
+});
+/** A top floor half under a mono-pitch section, half open deck, with a level slab section lower down. */
+const sectioned = () => {
+  const m = buildFromDesign({ ...base, name: 'sectioned', roof: { type: 'shed', pitchDeg: 8 }, floors: [
+    { name: 'Ground Floor', rooms: [{ name: 'Hall', category: 'living', x: 0, y: 2, w: 4, d: 12 }, { name: 'Kitchen', category: 'kitchen', x: 4, y: 2, w: 4, d: 6 }, { name: 'WC', category: 'bathroom', x: 0, y: 0, w: 2, d: 2 }] },
+    { name: 'First Floor', rooms: [{ name: 'Dining', category: 'dining', x: 4, y: 2, w: 4, d: 6 }, { name: 'Roof Deck', category: 'balcony', x: 0, y: 2, w: 4, d: 12 }] },
+  ] }, meta);
+  const box = (name: string) => {
+    const p = m.levels.flatMap((l) => l.rooms).filter((q) => q.name === name).pop()!.polygon;
+    return { x0: Math.min(...p.map((q) => q.x)), x1: Math.max(...p.map((q) => q.x)), y0: Math.min(...p.map((q) => q.y)), y1: Math.max(...p.map((q) => q.y)) };
+  };
+  const head = (i: number) => m.levels[i].elevation + m.levels[i].floorToFloorHeight;
+  const wc = box('WC');
+  const shed = box('Dining');
+  m.roof = { ...m.roof, type: 'shed', pitchDeg: 8, overhang: 0.3, sections: [
+    { type: 'plane', ...wc, eaveZ: head(0), pitchDeg: 0, overhang: 0, material: 'concrete_slab', pts: [{ x: wc.x0, y: wc.y0, z: head(0) }, { x: wc.x1, y: wc.y0, z: head(0) }, { x: wc.x1, y: wc.y1, z: head(0) }, { x: wc.x0, y: wc.y1, z: head(0) }] },
+    { type: 'shed', ...shed, eaveZ: head(1), pitchDeg: 8, overhang: 0.3, slopeTo: 'S' },
+  ] };
+  return { m, wc, shed };
+};
+test('sectioned mono-pitch roof: trusses, zones and area only where the roof is', () => {
+  const { m, wc, shed } = sectioned();
+  const r = structuralDesign(m).roof;
+  const [slab, mono] = r.parts;
+  const plan = (shed.x1 - shed.x0 + 0.6) * (shed.y1 - shed.y0 + 0.6);
+  assert.equal(r.parts.length, 2);
+  assert.equal(slab.pitched, false);
+  assert.equal(slab.trusses.length, 0);
+  assert.ok(Math.abs(slab.area - (wc.x1 - wc.x0) * (wc.y1 - wc.y0)) < 0.02);
+  assert.ok(Math.abs(mono.area - plan) < 0.02, `${mono.area} ${plan}`);
+  assert.deepEqual([mono.part!.level, mono.part!.slopeTo], [1, 'S']);
+  // Wind zones from this section's own size.
+  assert.ok(Math.abs(mono.e - (shed.y1 - shed.y0 + 0.6)) < 0.02);
+  // Trusses run down the slope from wall to wall, over the section and not the deck.
+  assert.equal(r.trusses.length, Math.ceil((shed.x1 - shed.x0) / 1.2 - 1e-6) + 1);
+  for (const t of r.trusses) {
+    assert.ok(Math.abs(t.a.x - t.b.x) < 1e-6 && t.a.x > shed.x0 - 0.01 && t.a.x < shed.x1 + 0.01, `${t.tag} at ${t.a.x}`);
+    assert.ok(Math.abs(t.a.y - shed.y0) < 0.01 && Math.abs(t.b.y - shed.y1) < 0.01, t.tag);
+  }
+  // The truss ends carry the whole section, no more.
+  const imposed = r.trusses.reduce((s, t) => s + 2 * t.imposed, 0);
+  assert.ok(Math.abs(imposed - mono.imposed * plan) < 0.2, `${imposed} ${mono.imposed * plan}`);
+});
+test('sectioned roof: 3D frame, bills and sheet agree with the roof loads', () => {
+  const { m, shed } = sectioned();
+  const r = structuralDesign(m).roof;
+  const f = roofFraming(m)!;
+  assert.equal(f.trussCount, r.trusses.length);
+  assert.deepEqual(f.marks.map((q) => q.tag), r.trusses.map((t) => t.tag));
+  f.marks.forEach((q, i) => assert.ok(Math.abs(q.a.x - r.trusses[i].a.x) < 0.07, q.tag));
+  for (const q of f.members) for (const p of [q.a, q.b]) assert.ok(p.x > shed.x0 - 0.45 && p.x < shed.x1 + 0.45 && p.y > shed.y0 - 0.45 && p.y < shed.y1 + 0.45, `${q.kind} at ${p.x}, ${p.y}`);
+  const slope = roofParts(m).filter((p) => p.pitched).reduce((t, p) => t + p.slopeArea, 0);
+  assert.ok(Math.abs(calculateBOQ(m).items.find((q) => q.code === '03.05')!.quantity - slope) < 0.02);
+  assert.ok(Math.abs(contractBoq(m).lines.find((q) => q.key === 'roof_cover')!.qty - slope) < 0.02);
+  const page = structuralPages(m).find((p) => p.title === 'Roof load plan')!.body;
+  assert.ok(page.includes('OPEN DECK') && page.includes(`>T${r.trusses.length}<`) && !page.includes(`>T${r.trusses.length + 1}<`));
+});
+test('sectioned gable and hip: each section has its own trusses, numbered straight through', () => {
+  const m = buildFromDesign(two, meta);
+  const z = m.levels[1].elevation + m.levels[1].floorToFloorHeight;
+  const xs = m.levels[1].walls.flatMap((w) => [w.start.x, w.end.x]);
+  const ys = m.levels[1].walls.flatMap((w) => [w.start.y, w.end.y]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const mid = y0 + 5;
+  m.roof = { ...m.roof, sections: [{ type: 'gable', x0, x1, y0, y1: mid, eaveZ: z, pitchDeg: 20, overhang: 0.3 }, { type: 'hip', x0, x1, y0: mid, y1, eaveZ: z, pitchDeg: 25, overhang: 0.3 }] };
+  const r = structuralDesign(m).roof;
+  assert.ok(r.parts.every((p) => p.trusses.length >= 2 && p.cpe.ridge));
+  assert.deepEqual(r.trusses.map((t) => t.tag), r.trusses.map((_, i) => `T${i + 1}`));
+  assert.deepEqual(roofFraming(m)!.marks.map((q) => q.tag), r.trusses.map((t) => t.tag));
+  assert.ok(r.parts[0].zone.H !== r.parts[1].zone.H);
 });
 for (const [k, f] of Object.entries({ createMaldivesTropicalVilla, createModernCourtyardHouse, createTwoStoryVilla, createCompactEcoBungalow })) test(`${k} runs`, () => { const m = f(); const c = checkProject(m); console.log('   ', summariseChecks(c)); });
 console.log(`\n${n} passed`);
