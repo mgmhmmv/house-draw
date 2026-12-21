@@ -1242,6 +1242,32 @@ function slopedMember(a: V3, b: V3, w: number, h: number, kind: FaceKind, fill: 
   ];
 }
 
+type SolarPanel = ReturnType<typeof computeSolarArrayLayout>['panels'][number];
+
+/**
+ * Panels moved apart (e.g. a few over another part of the roof) get their own canopy. Rows
+ * (panels sharing a y) join a canopy only when they line up with it, end to end, and sit next to it.
+ */
+function canopyGroups(panels: SolarPanel[]): SolarPanel[][] {
+  const byRow = new Map<number, SolarPanel[]>();
+  for (const p of panels) {
+    const k = Math.round(p.y * 20) / 20;
+    byRow.set(k, [...(byRow.get(k) ?? []), p]);
+  }
+  const ext = (ps: SolarPanel[]) => ({ x0: Math.min(...ps.map((p) => p.x - p.width / 2)), x1: Math.max(...ps.map((p) => p.x + p.width / 2)), y0: Math.min(...ps.map((p) => p.y - p.depth / 2)), y1: Math.max(...ps.map((p) => p.y + p.depth / 2)) });
+  const groups: SolarPanel[][] = [];
+  for (const [, row] of [...byRow.entries()].sort((q, r) => q[0] - r[0])) {
+    const e = ext(row);
+    const g = groups.find((gr) => {
+      const c = ext(gr);
+      return Math.abs(c.x0 - e.x0) < 0.7 && Math.abs(c.x1 - e.x1) < 0.7 && e.y0 - c.y1 < 0.7;
+    });
+    if (g) g.push(...row);
+    else groups.push([...row]);
+  }
+  return groups;
+}
+
 /**
  * Solar on a flat roof. On a roof deck the array is a canopy on a steel frame, 2.6 m clear above
  * the deck so the deck stays usable (and shaded); otherwise the modules sit on low frames. Either
@@ -1252,25 +1278,7 @@ function flatSolarFaces(model: BuildingProject, roofZ: number, deck: boolean, on
   if (!cfg.enabled) return [];
   const layout = computeSolarArrayLayout(model);
   if (!layout.panels.length) return [];
-  // Panels moved apart (e.g. a few over another part of the roof) get their own canopy. Rows
-  // (panels sharing a y) join a canopy only when they line up with it, end to end, and sit next to it.
-  type P = (typeof layout.panels)[number];
-  const byRow = new Map<number, P[]>();
-  for (const p of layout.panels) {
-    const k = Math.round(p.y * 20) / 20;
-    byRow.set(k, [...(byRow.get(k) ?? []), p]);
-  }
-  const ext = (ps: P[]) => ({ x0: Math.min(...ps.map((p) => p.x - p.width / 2)), x1: Math.max(...ps.map((p) => p.x + p.width / 2)), y0: Math.min(...ps.map((p) => p.y - p.depth / 2)), y1: Math.max(...ps.map((p) => p.y + p.depth / 2)) });
-  const groups: P[][] = [];
-  for (const [, row] of [...byRow.entries()].sort((q, r) => q[0] - r[0])) {
-    const e = ext(row);
-    const g = groups.find((gr) => {
-      const c = ext(gr);
-      return Math.abs(c.x0 - e.x0) < 0.7 && Math.abs(c.x1 - e.x1) < 0.7 && e.y0 - c.y1 < 0.7;
-    });
-    if (g) g.push(...row);
-    else groups.push([...row]);
-  }
+  const groups = canopyGroups(layout.panels);
   return groups.flatMap((g) => {
     const cx = g.reduce((s, p) => s + p.x, 0) / g.length;
     const cy = g.reduce((s, p) => s + p.y, 0) / g.length;
@@ -1354,7 +1362,25 @@ function solarFaces(model: BuildingProject, planes: { pts: V3[] }[]): Face[] {
     if (n.z < 0) n = v(-n.x, -n.y, -n.z);
     return a.z - (n.x * (x - a.x) + n.y * (y - a.y)) / (n.z || 1);
   };
+  // A panel off every roof plane but over an open terrace or deck sits on a raised canopy there,
+  // 2.6 m clear above that floor, like the arrays on flat-roofed decks.
+  const terraceZ = (x: number, y: number) => {
+    let z: number | null = null;
+    for (const lvl of model.levels)
+      for (const r of lvl.rooms)
+        if ((r.category === 'balcony' || r.category === 'porch') && r.polygon.length >= 3 && inPlan(r.polygon.map((q) => v(q.x, q.y, 0)), x, y)) z = Math.max(z ?? -Infinity, lvl.elevation);
+    return z;
+  };
+  const onCanopy = new Map<number, number>();
   for (const p of layout.panels) {
+    if (planes.some((pl) => inPlan(pl.pts, p.x, p.y))) continue;
+    const z = terraceZ(p.x, p.y);
+    if (z !== null) onCanopy.set(p.index, z);
+  }
+  if (onCanopy.size)
+    for (const g of canopyGroups(layout.panels.filter((p) => onCanopy.has(p.index)))) faces.push(...canopyFaces(g, Math.min(...g.map((p) => onCanopy.get(p.index)!)), true));
+  for (const p of layout.panels) {
+    if (onCanopy.has(p.index)) continue;
     const hits = planes.filter((pl) => inPlan(pl.pts, p.x, p.y));
     const plane = hits.length
       ? hits.reduce((best, cur) => (zOnPlane(cur.pts, p.x, p.y) > zOnPlane(best.pts, p.x, p.y) ? cur : best))

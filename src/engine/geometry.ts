@@ -556,7 +556,6 @@ export function computeSolarArrayLayout(project: BuildingProject): ComputedSolar
     const fit = ok ? [] : fitSolar(project);
     if (fit.length) {
       const eaveY = lastLevel ? lastLevel.elevation + lastLevel.floorToFloorHeight : 3.5;
-      const a = (project.roof.pitchDeg * Math.PI) / 180;
       const slopes = roofSlopes(project);
       const moved = fit.map((f, i) => {
         const x = f.x + (solar.offsetX ?? 0) + (solar.panelOffsets?.[i]?.x ?? 0);
@@ -578,12 +577,12 @@ export function computeSolarArrayLayout(project: BuildingProject): ComputedSolar
         index: i,
         x: Number(f.x.toFixed(3)),
         y: Number(f.y.toFixed(3)),
-        z3d: eaveY + f.t * f.slope.tan + 0.14,
+        z3d: (f.slope.eaveZ ?? eaveY) + f.t * f.slope.tan + 0.14,
         width: Number(f.width.toFixed(3)),
         depth: Number(f.depth.toFixed(3)),
-        rotX: f.slope.side === 'south' ? a : f.slope.side === 'north' ? -a : 0,
+        rotX: f.slope.side === 'south' ? Math.atan(f.slope.tan) : f.slope.side === 'north' ? -Math.atan(f.slope.tan) : 0,
         rotY: 0,
-        rotZ: f.slope.side === 'east' ? -a : f.slope.side === 'west' ? a : 0,
+        rotZ: f.slope.side === 'east' ? -Math.atan(f.slope.tan) : f.slope.side === 'west' ? Math.atan(f.slope.tan) : 0,
         rotationDeg: 0,
         fitted: true,
       }));
