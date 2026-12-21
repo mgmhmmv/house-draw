@@ -13,6 +13,8 @@ import { solarAfterEdit, syncSolarEquipment } from '../src/engine/solarEquipment
 import { boqPdf } from '../src/export/boqPdf';
 import { electricalTree } from '../src/app/sheets/drawn/electrical';
 import { computeElectricalSLD } from '../src/engine/mepEngine';
+import { withoutWaterHeaters } from '../src/engine/scheduleCircuits';
+import { computeLoadCalculation } from '../src/engine/loadCalc';
 import { waterRoutes } from '../src/engine/waterRoutes';
 import { contractBoq } from '../src/engine/contractBoq';
 import { checkProject, summariseChecks, ventilationSchedule } from '../src/engine/compliance';
@@ -503,6 +505,31 @@ test('stair handrail stays 0.85 to 1.1 m above the steps all the way up, for eve
       }
       assert.ok(Math.abs(high - 3.9) < 0.01, `${shape} ${direction}: top rail ends 900 above the floor, got ${high.toFixed(2)}`);
     }
+});
+test('with an equipment schedule, the single line, circuit rows and load calculation carry the same load', () => {
+  const m = buildFromDesign(two, meta);
+  const it = (id: string, group: string, lvl: number | null, qty: number, unitWatts: number, diversity: number) => ({ id, item: `${group} ${id}`, group, levelId: lvl === null ? undefined : m.levels[lvl].id, zone: 'Hall', qty, unitWatts, source: 'typical', diversity, hoursPerDay: 5, duty: 1 });
+  m.loadSchedule = { items: [it('a', 'Lighting', 0, 30, 18, 1), it('b', 'Fans', 1, 3, 75, 0.9), it('c', 'Kitchen', 0, 2, 2500, 0.8), it('d', 'Kitchen', 0, 1, 1200, 0.5), it('e', 'HVAC', 1, 2, 1500, 1), it('f', 'Pumps', 0, 1, 300, 1), it('g', 'Refrigeration', null, 4, 250, 1), it('h', 'Sockets', 1, 1, 500, 0.3)] } as unknown as typeof m.loadSchedule;
+  const lc = computeLoadCalculation(m);
+  const r = computeElectricalSLD(m);
+  const boards = electricalTree(m, r);
+  const total = m.loadSchedule!.items.reduce((t, i) => t + i.qty * i.unitWatts, 0);
+  assert.ok(Math.abs(lc.totalConnectedKW * 1000 - total) <= 5);
+  assert.equal(boards.reduce((t, b) => t + b.watts, 0), total);
+  assert.equal(boards.reduce((t, b) => t + b.circuits.reduce((q, c) => q + c.watts, 0), 0), total);
+  assert.equal(r.circuits.filter((c) => c.circuitId !== 'CKT-PV').reduce((t, c) => t + c.loadWatts, 0), total);
+  assert.ok(!boards.some((b) => b.circuits.some((c) => c.kind === 'WH')), 'no heater unless listed');
+  assert.equal(boards.flatMap((b) => b.circuits).filter((c) => c.kind === 'AC').length, 2);
+  // Every circuit's breaker covers its current.
+  for (const c of boards.flatMap((b) => b.circuits)) assert.ok(Number(/[BC](\d+)/.exec(c.device)![1]) >= c.watts / (230 * 0.88), c.id);
+});
+test('taking the water heaters out leaves no hot pipe or feed behind, and cold water still reaches every fitting', () => {
+  const l = buildFromDesign(two, meta).levels[0];
+  const x = withoutWaterHeaters({ ...l, mepNodes: [...l.mepNodes] });
+  assert.ok(l.mepNodes.some((n) => n.kind === 'water_heater'));
+  assert.ok(!x.mepNodes.some((n) => n.kind === 'water_heater') && !x.mepCircuits.some((c) => c.system === 'plumbing_hot'));
+  const fit = x.mepNodes.filter((n) => ['plumb_wc', 'plumb_basin', 'plumb_shower', 'plumb_sink'].includes(n.kind)).length;
+  assert.equal(x.mepCircuits.filter((c) => c.system === 'plumbing_cold').length, fit);
 });
 for (const [k, f] of Object.entries({ createMaldivesTropicalVilla, createModernCourtyardHouse, createTwoStoryVilla, createCompactEcoBungalow })) test(`${k} runs`, () => { const m = f(); const c = checkProject(m); console.log('   ', summariseChecks(c)); });
 console.log(`\n${n} passed`);

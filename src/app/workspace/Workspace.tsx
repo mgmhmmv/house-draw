@@ -52,6 +52,7 @@ import { movePanels } from '../../engine/solarMove';
 import { fixDoors, fixRain } from '../../engine/compliance';
 import { regenerateStructure } from '../../engine/structure';
 import { autoPopulateMEPForLevel } from '../../engine/mepEngine';
+import { noHeatersListed, withoutWaterHeaters } from '../../engine/scheduleCircuits';
 import { convertSketchStrokesToBIM } from '../../ai/sketchRecognizer';
 import {
   export3DToOBJ,
@@ -321,6 +322,8 @@ export default function Workspace({ projectId, sheetParam }: { projectId: string
     const hvac = getHVACConfig(model);
     let next = regenerateStructure(structuredClone(model));
     next = { ...next, levels: next.levels.map((l) => autoPopulateMEPForLevel(l, solarOn, hvac.enabled, hvac.ceilingFansEnabled)) };
+    // The equipment schedule decides whether there are water heaters.
+    if (noHeatersListed(next)) next = { ...next, levels: next.levels.map(withoutWaterHeaters) };
     next = fixRain(fixDoors(next));
     commit(next, { label: 'Regenerated structure & MEP' });
     assistantRef.current?.log('Regenerate structure & MEP', 'Laid out columns, beams and footings to BS 8110 / BS 8004, handed the doors, sized the roof drainage, and recalculated electrical, cooling and plumbing.');

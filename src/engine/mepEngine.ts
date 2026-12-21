@@ -1,4 +1,5 @@
 import { waterRoutes } from './waterRoutes';
+import { listedItems, listedPumps, scheduleCircuits } from './scheduleCircuits';
 import { fittingIn } from './furnish';
 import { rainwaterDesign } from './rainwater';
 import { moduleLabel, pvString } from '../model/pvModule';
@@ -2501,7 +2502,19 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
   );
 
   let circuits: ElectricalCircuitScheduleRow[];
-  if (subDbEntries.length > 0) {
+  const listed = listedItems(project).length > 0;
+  if (listed) {
+    // From the equipment schedule: each circuit on the phase least loaded so far, heaviest first.
+    const load = { L1: 0, L2: 0, L3: 0 };
+    const all = scopeLvls.flatMap((l, li) => scheduleCircuits(project, l).map((c) => ({ c, l, li })));
+    const phaseOf = new Map<unknown, 'L1' | 'L2' | 'L3'>();
+    for (const x of [...all].sort((a, b) => b.c.demandW - a.c.demandW)) {
+      const ph = (['L1', 'L2', 'L3'] as const).reduce((a, b) => (load[b] < load[a] ? b : a));
+      load[ph] += x.c.demandW;
+      phaseOf.set(x, ph);
+    }
+    circuits = all.map((x) => makeRow(`${x.li + 1}${x.c.ref}`, `${x.c.desc}${scopeLvls.length > 1 ? `, ${x.l.name}` : ''}`, phaseOf.get(x)!, Math.round(x.c.watts), x.c.watts ? x.c.demandW / x.c.watts : 1, x.c.items.reduce((t, i) => t + Math.max(1, Math.round(i.qty)), 0), x.li * 4));
+  } else if (subDbEntries.length > 0) {
     const phases: Array<'L1' | 'L2' | 'L3'> = ['L1', 'L2', 'L3'];
     circuits = subDbEntries.map(({ lvl, sdb }, idx) => {
       const rm = findRoomForNode(sdb, lvl);
@@ -2558,9 +2571,14 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
 
   // Water pressure pump set (ground-tank supply): skip when lower floors are decorative (shared building pump).
   const hasDecorativeFloors = project.levels.some((l) => l.decorative);
-  if (!hasDecorativeFloors && getWaterSupply(project).mode === 'ground_tank_pump') {
+  const pumps = listedPumps(project);
+  if (listed ? pumps.length > 0 : !hasDecorativeFloors && getWaterSupply(project).mode === 'ground_tank_pump') {
     const pumpKW = computePlumbingRiser(project).pumpKW;
-    const row = makeRow('CKT-PUMP', `Water pressure pump set ${pumpKW} kW`, 'L2', Math.round((pumpKW * 1000) / 0.8), 1.0, 1, 0, 10);
+    const pumpW = pumps.reduce((t, i) => t + i.qty * i.unitWatts, 0);
+    const pumpDemand = pumps.reduce((t, i) => t + i.qty * i.unitWatts * i.diversity, 0);
+    const row = listed
+      ? makeRow('CKT-PUMP', `Water pressure pump ${(pumpW / 1000).toFixed(2)} kW`, 'L2', Math.round(pumpW), pumpDemand / pumpW, pumps.length, 0, 10)
+      : makeRow('CKT-PUMP', `Water pressure pump set ${pumpKW} kW`, 'L2', Math.round((pumpKW * 1000) / 0.8), 1.0, 1, 0, 10);
     row.breakerRating = '16A Type C RCBO (30mA)';
     row.cableSpec = '3×2.5mm² + E PVC';
     circuits.push(row);

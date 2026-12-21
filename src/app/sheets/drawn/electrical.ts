@@ -10,6 +10,7 @@ import { getSolarConfig, scopeLevels, type BuildingProject, type FloorLevel, typ
 import { computeElectricalSLD, type ElectricalSLDReport } from '../../../engine/mepEngine';
 import { computeLoadCalculation } from '../../../engine/loadCalc';
 import { areaAt, enlarge, largest, steps } from './fill';
+import { listedItems, scheduleCircuits, shortName } from '../../../engine/scheduleCircuits';
 import { solarPage } from './solar';
 import { DRAWING_AREA, type LegendEntry } from '../../../export/sheet';
 import { battery, breaker, CIRC, COOL, dataBox, earth, equipPt, fanPt, fuse, heaterPt, HOT, INK, INK2, INK3, inverter, L, LIGHT, lightPt, meter, POWER, pvArray, RECT, socketPt, spd, switchPt, T, table, ticks, TW } from './svg';
@@ -35,6 +36,9 @@ interface Pt {
   kind: PtKind;
   label: string;
   watts: number;
+  /** From the equipment schedule: what it is, and how many. */
+  name?: string;
+  qty?: number;
 }
 interface FinalCircuit {
   id: string;
@@ -51,6 +55,8 @@ interface Board {
   room: string;
   level: string;
   phase: string;
+  /** Running load at peak from the equipment schedule; otherwise estimated from the connected load. */
+  demandW?: number;
   /** Has its own sub-board; otherwise its circuits come straight from the MDB. */
   sub: boolean;
   feedDevice: string;
@@ -101,8 +107,9 @@ function iecMain(spec: string) {
   const amps = /(\d+)\s*A\b/.exec(a)?.[1] ?? '63';
   const poles = /(\d)P/.exec(a)?.[1] ?? '4';
   const ka = /(\d+)\s*kA/i.exec(a)?.[1] ?? '10';
-  const ma = /(\d+)\s*mA/.exec(b ?? '')?.[1] ?? '100';
-  const type = /Type-?([A-Z])/.exec(b ?? '')?.[1] ?? 'S';
+  // "30 mA RCD on socket and kitchen circuits" is the final circuits' protection, not the main one.
+  const ma = (/ on /.test(b ?? '') ? undefined : /(\d+)\s*mA/.exec(b ?? '')?.[1]) ?? '100';
+  const type = /Type-?([A-Z])\b/.exec(b ?? '')?.[1] ?? 'S';
   return { mccb: `MCCB ${amps} A ${poles}P ${ka} kA`, rccb: `RCCB ${poles}P ${amps} A ${ma} mA Type ${type}` };
 }
 
@@ -137,13 +144,35 @@ function floorCircuits(groups: { room?: Room; nodes: MEPNode[] }[], li: number):
   return out;
 }
 
-/** Rooms, their boards and final circuits, from the fixtures in the model. */
+/** A floor's final circuits from the equipment schedule: a point for each listed item. */
+function listedCircuits(model: BuildingProject, lvl: FloorLevel, li: number): FinalCircuit[] {
+  const kinds = { L: 'L', F: 'L', K: 'K', R: 'K', AC: 'AC', WH: 'WH', E: 'P', S: 'P', M: 'P' } as const;
+  return scheduleCircuits(model, lvl).map((c): FinalCircuit => {
+    const points = c.items.map((it): Pt => {
+      const kind: PtKind = c.kind === 'L' ? 'light' : c.kind === 'F' ? (/exhaust|extract/i.test(it.item) ? 'exhaust' : 'fan') : c.kind === 'AC' ? 'ac' : c.kind === 'WH' ? 'wh' : c.kind === 'S' ? 'socket' : 'appliance';
+      return { kind, label: `${it.qty > 1 ? `${it.qty} × ` : ''}${it.unitWatts} W`, watts: it.qty * it.unitWatts, name: shortName(it), qty: it.qty };
+    });
+    if (c.kind === 'AC') points.push({ kind: 'cu', label: 'outdoor', watts: 0 });
+    const amps = ib(c.watts);
+    const named = c.kind === 'K' || c.kind === 'R' || c.kind === 'E' || c.kind === 'S';
+    const desc = named ? `${c.kind === 'S' ? 'Sockets: ' : ''}${points.map((q) => `${q.name}${(q.qty ?? 1) > 1 ? ` ×${q.qty}` : ''}`).join(', ')}` : c.desc;
+    const base = { id: `${li + 1}${c.ref}`, kind: kinds[c.kind], desc, points, watts: Math.round(c.watts) };
+    if (kinds[c.kind] === 'L') return { ...base, device: 'MCB B10 1P+N 6 kA', deviceKind: 'mcb', cable: '3G1.5 mm² Cu PVC' };
+    const motor = c.kind === 'AC' || c.kind === 'R' ? 'C' : 'B';
+    const [rating, size] = amps > 26 ? [40, 10] : amps > 16 ? [32, 6] : amps > 12 ? [20, 4] : c.kind === 'AC' || c.kind === 'R' ? [16, 2.5] : [20, 2.5];
+    return { ...base, device: `RCBO ${motor}${rating} 30 mA Type A`, deviceKind: 'rcd', cable: `3G${size} mm² Cu PVC` };
+  });
+}
+
+/** Rooms, their boards and final circuits, from the equipment schedule or the fixtures in the model. */
 export function electricalTree(model: BuildingProject, r: ElectricalSLDReport): Board[] {
   const boards: Board[] = [];
   const rows = new Map(r.circuits.map((c) => [c.circuitId, c]));
   const phases = ['L1', 'L2', 'L3'];
   const threePhase = computeLoadCalculation(model).isThreePhase;
+  const listed = listedItems(model).length > 0;
   scopeLevels(model).forEach((lvl, li) => {
+    if (listed && !scheduleCircuits(model, lvl).length) return;
     const groups = new Map<string, { room?: Room; nodes: MEPNode[]; sdb?: MEPNode }>();
     for (const n of lvl.mepNodes) {
       if (n.system !== 'electrical' || n.kind === 'mdb' || n.kind === 'utility_meter' || n.kind.startsWith('solar_')) continue;
@@ -156,12 +185,13 @@ export function electricalTree(model: BuildingProject, r: ElectricalSLDReport): 
     }
     let gi = 0;
     // Wired from the floor's own board: one board with the floor's final circuits.
-    if (![...groups.values()].some((g) => g.sdb)) {
-      const circuits = floorCircuits([...groups.values()], li);
+    if (listed || ![...groups.values()].some((g) => g.sdb)) {
+      const circuits = listed ? listedCircuits(model, lvl, li) : floorCircuits([...groups.values()], li);
+      const demandW = listed ? scheduleCircuits(model, lvl).reduce((t, c) => t + c.demandW, 0) : undefined;
       if (circuits.length) {
         const watts = circuits.reduce((t, c) => t + c.watts, 0);
         const tp = threePhase;
-        const amps = tp ? (watts * 0.65) / (Math.sqrt(3) * 400 * 0.88) : (watts * 0.6) / (230 * 0.88);
+        const amps = tp ? (demandW ?? watts * 0.65) / (Math.sqrt(3) * 400 * 0.88) : (demandW ?? watts * 0.6) / (230 * 0.88);
         const rating = [32, 40, 50, 63, 80].find((a) => a >= amps) ?? 100;
         const size = rating <= 32 ? 6 : rating <= 50 ? 10 : 16;
         const run = li ? 6 + li * 4 : 0;
@@ -175,6 +205,7 @@ export function electricalTree(model: BuildingProject, r: ElectricalSLDReport): 
           feedDevice: li ? (tp ? `MCCB ${rating}A 4P 10 kA` : `MCB C${rating} 2P 10 kA`) : '',
           feedCable: li ? `${tp ? 5 : 3}G${size} mm² Cu XLPE` : '',
           runM: run,
+          demandW,
           vdPct: run ? Number((vd * 100).toFixed(2)) : 0,
           circuits,
           watts,
@@ -478,7 +509,8 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
 
   // Unified electrical figures so E-101-1 (SLD), E-101-2 (Schedules) and E-101-3 (Load Calc) match 100%.
   const boardWatts = boards.reduce((s, b) => s + b.watts, 0);
-  const connWatts = Math.max(boardWatts, Math.round(lc.totalConnectedKW * 1000));
+  const listed = listedItems(model).length > 0;
+  const connWatts = listed ? boardWatts : Math.max(boardWatts, Math.round(lc.totalConnectedKW * 1000));
   const connKW = connWatts / 1000;
   const demandKW = lc.totalDemandKW;
   const designAmps = lc.designCurrentA;
@@ -631,7 +663,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
       { label: 'Ph', w: 8, get: (b) => b.phase, align: 'middle' },
       { label: 'Ckts', w: 9, get: (b) => String(b.circuits.length), align: 'end' },
       { label: 'Load W', w: 15, get: (b) => fmtW(b.watts), align: 'end' },
-      { label: 'Ib A', w: 11, get: (b) => (b.id === 'TOTAL' ? designAmps.toFixed(1) : b.phase === '3-Ph' ? ((b.watts * 0.65) / (Math.sqrt(3) * 400 * 0.88)).toFixed(1) : ib(b.watts * 0.75).toFixed(1)), align: 'end' },
+      { label: 'Ib A', w: 11, get: (b) => (b.id === 'TOTAL' ? designAmps.toFixed(1) : b.phase === '3-Ph' ? ((b.demandW ?? b.watts * 0.65) / (Math.sqrt(3) * 400 * 0.88)).toFixed(1) : ib(b.demandW ?? b.watts * 0.75).toFixed(1)), align: 'end' },
       { label: 'Protective device', w: 34, get: (b) => b.feedDevice || 'Direct from MDB' },
       { label: 'Cable', w: 28, get: (b) => b.feedCable || '—' },
       { label: 'Run m', w: 11, get: (b) => (b.runM ? String(b.runM) : '—'), align: 'end' },
@@ -656,7 +688,8 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   };
   const sheet1 = largest(steps(1.6), sld, (t) => t.fits);
 
-  const legend = SLD_LEGEND;
+  const has = (k: PtKind) => boards.some((b) => b.circuits.some((c) => c.points.some((q) => q.kind === k)));
+  const legend = listed ? SLD_LEGEND.filter((e) => !(e.sym === 'heater' && !has('wh')) && !(e.sym === 'switchIEC' && !has('switch')) && !(e.sym === 'battery' && !(pv.batteryKWh > 0))) : SLD_LEGEND;
 
   // Sheet 2: schedules.
   const p2: string[] = [];
@@ -733,7 +766,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   const notes = [
     'All final circuits RCD-protected at 30 mA except lighting; lighting MCBs downstream of the 100 mA main RCCB.',
     'Cables copper, PVC / XLPE insulated, in concealed uPVC conduit; sized to IEC 60364-5-52 for 30 °C ambient, method B. Core colours: L brown / black / grey, N blue, PE green-yellow.',
-    'Socket allowance 350 W per twin outlet; kitchen appliances as listed. Max demand uses diversity per circuit.',
+    listed ? 'Loads are those of the equipment schedule on the load calculation sheet; max demand uses the diversity given there for each item.' : 'Socket allowance 350 W per twin outlet; kitchen appliances as listed. Max demand uses diversity per circuit.',
     'Phases balanced across sub-boards; check on site and adjust before energising.',
     'Installation to IEC 60364 / MNBC and utility (STELCO / FENAKA) requirements; symbols to IEC 60617. Test and certify before handover.',
   ];
@@ -1027,6 +1060,14 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
 }
 
 function summarise(points: Pt[]) {
+  if (points.some((p) => p.name)) {
+    const qty = (k: PtKind) => points.filter((p) => p.kind === k).reduce((t, p) => t + (p.qty ?? 1), 0);
+    if (points[0].kind === 'light') return `${points.length} lighting items`;
+    if (qty('fan') || qty('exhaust')) return [qty('fan') && `${qty('fan')} fan`, qty('exhaust') && `${qty('exhaust')} exhaust`].filter(Boolean).join(', ');
+    if (qty('ac')) return 'AC + CU';
+    const outlets = points.reduce((t, p) => t + Math.max(1, Math.round(p.qty ?? 1)), 0);
+    return `${outlets} outlet${outlets > 1 ? 's' : ''}`;
+  }
   const n = (k: PtKind) => points.filter((p) => p.kind === k).length;
   const out: string[] = [];
   if (n('light')) out.push(`${n('light')} light`);
