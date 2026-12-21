@@ -1385,6 +1385,9 @@ function ProjectDetailsForm({ doc, onDone }: { doc: Doc; onDone: () => void }) {
   const [status, setStatus] = useState<ProjectStatus>(p.status);
   const [drawnBy, setDrawnBy] = useState(doc.model?.meta.drawnBy ?? '');
   const [checkedBy, setCheckedBy] = useState(doc.model?.meta.checkedBy ?? '');
+  const [engineer, setEngineer] = useState(doc.model?.meta.electricalEngineer ?? '');
+  const [licence, setLicence] = useState(doc.model?.meta.electricalLicence ?? '');
+  const [signed, setSigned] = useState(doc.model?.meta.electricalSigned ?? '');
   const [me, setMe] = useState('');
   useEffect(() => {
     void getStudio().then((s) => setMe(s.drawnBy));
@@ -1396,10 +1399,11 @@ function ProjectDetailsForm({ doc, onDone }: { doc: Doc; onDone: () => void }) {
     setBusy(true);
     try {
       await doc.updateMeta({ name: name.trim() || p.name, client, location, status });
-      // Drawn / checked are part of the drawings, so they are saved as a version of the project.
+      // The title block names are part of the drawings, so they are saved as a version of the project.
       const m = doc.model;
-      if (m && ((m.meta.drawnBy ?? '') !== drawnBy.trim() || (m.meta.checkedBy ?? '') !== checkedBy.trim()))
-        await doc.commit({ ...m, meta: { ...m.meta, drawnBy: drawnBy.trim(), checkedBy: checkedBy.trim() } }, { label: 'Title block: drawn / checked', saveNow: true });
+      const names = { drawnBy: drawnBy.trim(), checkedBy: checkedBy.trim(), electricalEngineer: engineer.trim(), electricalLicence: licence.trim(), electricalSigned: signed };
+      if (m && (Object.keys(names) as (keyof typeof names)[]).some((k) => (m.meta[k] ?? '') !== names[k]))
+        await doc.commit({ ...m, meta: { ...m.meta, ...names } }, { label: 'Title block names', saveNow: true });
       toast('Project updated');
       onDone();
     } catch {
@@ -1426,6 +1430,15 @@ function ProjectDetailsForm({ doc, onDone }: { doc: Doc; onDone: () => void }) {
         </Field>
         <Field label="Checked by">
           <Input value={checkedBy} placeholder="Engineer / reviewer" onChange={(e) => setCheckedBy(e.target.value)} />
+        </Field>
+        <Field label="Electrical engineer">
+          <Input value={engineer} placeholder="Name on electrical sheets" onChange={(e) => setEngineer(e.target.value)} />
+        </Field>
+        <Field label="Engineer licence no.">
+          <Input value={licence} placeholder="Licence number" onChange={(e) => setLicence(e.target.value)} />
+        </Field>
+        <Field label="Engineer date signed">
+          <Input type="date" value={signed} onChange={(e) => setSigned(e.target.value)} />
         </Field>
       </div>
       <div>

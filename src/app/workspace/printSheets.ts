@@ -301,6 +301,10 @@ export async function sheetInfo(c: SheetContext): Promise<SheetInfo> {
     // Per project; drawn by falls back to the signed-in designer.
     drawn: c.model.meta.drawnBy?.trim() || studio.drawnBy,
     checked: c.model.meta.checkedBy?.trim() || '',
+    engineer:
+      meta.discipline === 'Electrical'
+        ? { role: 'Electrical engineer', name: c.model.meta.electricalEngineer?.trim() || '', licence: c.model.meta.electricalLicence?.trim() || '', signed: (c.model.meta.electricalSigned ?? '').split('-').reverse().join('/') }
+        : undefined,
     date: today(),
     projectRef: code,
     quotation,

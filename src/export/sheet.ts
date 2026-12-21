@@ -66,6 +66,8 @@ export interface SheetInfo {
   project: { name: string; lines: string[] };
   drawn: string;
   checked: string;
+  /** Responsible engineer: name, licence number and a space to sign, above the reference grid. */
+  engineer?: { role: string; name: string; licence: string; signed: string };
   date: string;
   projectRef: string;
   quotation: string;
@@ -124,7 +126,7 @@ export function chooseScale(widthM: number, heightM: number, areaW: number, area
 export const DRAWING_AREA = { x: M + 4, y: M + HEAD + 4, w: SX - M - 8, h: PAPER.h - 2 * M - HEAD - FOOT - 8 };
 
 const KEY_ROW = 4.4;
-const KEY_CHARS = 42;
+const KEY_CHARS = 56;
 
 export interface Placement {
   scale: number;
@@ -362,9 +364,29 @@ export function composeSheet(content: SheetContent | null, info: SheetInfo, opts
   const numberH = 13;
   const cellH = 7.2;
   const gridTop = bottom - statusH - numberH - cellH * 3;
-  if (info.legend.length && gridTop - y > 24) parts.push(drawKey(info.legend, L, y, gridTop - y));
+  const engH = info.engineer ? 24 : 0;
+  const keyBottom = gridTop - engH;
+  if (info.legend.length && keyBottom - y > 24) parts.push(drawKey(info.legend, L, y, keyBottom - y));
   // Fill any slack above the grid (sidebar grows with long notes; it never overlaps).
-  const gy = Math.max(gridTop, y);
+  const gy = Math.max(gridTop, y + engH);
+  if (info.engineer) {
+    const e = info.engineer;
+    const ey = gy - engH;
+    const half = SIDE / 2;
+    const mid = ey + 9.6;
+    parts.push(`<rect x="${SX}" y="${ey}" width="${SIDE}" height="${engH}" fill="#fff" stroke="${INK}" stroke-width="0.35"/>`);
+    parts.push(`<line x1="${SX}" y1="${mid}" x2="${SX + SIDE}" y2="${mid}" stroke="${INK}" stroke-width="0.25"/>`);
+    parts.push(`<line x1="${SX + half}" y1="${ey}" x2="${SX + half}" y2="${mid}" stroke="${INK}" stroke-width="0.25"/>`);
+    parts.push(label(SX + 2, ey + 2.9, e.role) + label(SX + half + 2, ey + 2.9, 'Licence no.'));
+    // Left blank, there is a line to write on.
+    const entry = (x: number, v: string) =>
+      v ? t(x, ey + 7.4, v, Math.min(2.4, 52 / v.length), { w: 700 }) : `<line x1="${x}" y1="${ey + 7.8}" x2="${x + half - 4}" y2="${ey + 7.8}" stroke="${RULE}" stroke-width="0.2"/>`;
+    parts.push(entry(SX + 2, e.name) + entry(SX + half + 2, e.licence));
+    const dx = PAPER.w - M - 24;
+    parts.push(label(SX + 2, mid + 2.9, 'Signature') + label(dx, mid + 2.9, 'Date signed'));
+    parts.push(`<line x1="${SX + 2}" y1="${gy - 2.4}" x2="${dx - 4}" y2="${gy - 2.4}" stroke="${INK2}" stroke-width="0.2"/>`);
+    parts.push(e.signed ? t(dx, gy - 3.4, e.signed, 2.4, { w: 700 }) : `<line x1="${dx}" y1="${gy - 2.4}" x2="${PAPER.w - M - 2}" y2="${gy - 2.4}" stroke="${INK2}" stroke-width="0.2"/>`);
+  }
   const cw = (PAPER.w - M - SX) / 3;
   const cells: [string, string][] = [
     ['Drawn', info.drawn || '—'],

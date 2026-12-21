@@ -10,6 +10,7 @@ import { getSolarConfig, scopeLevels, type BuildingProject, type FloorLevel, typ
 import { computeElectricalSLD, type ElectricalSLDReport } from '../../../engine/mepEngine';
 import { computeLoadCalculation } from '../../../engine/loadCalc';
 import { areaAt, enlarge, largest, steps } from './fill';
+import { solarPage } from './solar';
 import { DRAWING_AREA, type LegendEntry } from '../../../export/sheet';
 import { battery, breaker, CIRC, COOL, dataBox, earth, equipPt, fanPt, fuse, heaterPt, HOT, INK, INK2, INK3, inverter, L, LIGHT, lightPt, meter, POWER, pvArray, RECT, socketPt, spd, switchPt, T, table, ticks, TW } from './svg';
 
@@ -1020,6 +1021,8 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { title: 'Electrical schedules', body: p2.join(''), legend: abbr },
     ...(split ? [{ title: 'Electrical supply and notes', body: boxes2.svg, legend: abbr }] : []),
     { title: 'Electrical load calculation', body: sheet3.body, legend: lcAbbr },
+    // Every project with solar gets a sheet on the PV system itself.
+    ...[solarPage(model, lc, r, { mode: invMode, acSpec: invAcSpec, acAmps: invAcRating })].filter((pg): pg is DrawnPage => !!pg),
   ];
 }
 

@@ -632,6 +632,11 @@ export interface ProjectMeta {
   /** Title block: who drew and who checked this project's drawings. */
   drawnBy?: string;
   checkedBy?: string;
+  /** Electrical sheets: the responsible engineer and their licence number. */
+  electricalEngineer?: string;
+  electricalLicence?: string;
+  /** Date the engineer signed, yyyy-mm-dd. */
+  electricalSigned?: string;
 }
 
 export interface BOQRateConfig {
