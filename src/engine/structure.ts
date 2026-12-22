@@ -136,6 +136,8 @@ export function beamRuns(m: BuildingProject, i: number): BeamRun[] {
 }
 /** Longest roof tie, which carries only itself (m); the nearest beam or column is taken first. */
 const MAX_TIE = 10;
+/** A truss end further than this from a beam has nothing to bear on (m). */
+const FAR_BEARING = 0.6;
 
 /**
  * Cross beams at the head of the top floor under a pitched roof, where no slab holds the columns:
@@ -179,6 +181,20 @@ export function tiedRuns(m: BuildingProject, i: number): BeamRun[] {
         // A blade stands a little off its line; the beam starts at the column itself.
         runs = merge([...runs, ...use.map((x) => ({ h, c, a: Math.min(t0, x.t), b: Math.max(t0, x.t), wall: x.walled, ext: false }))]);
       }
+  // A roof section ending where nothing stands under its trusses: a beam between the ties each side.
+  for (const part of roofParts(m)) {
+    if (!part.pitched || part.level !== i) continue;
+    const h = part.alongX;
+    const { x0, x1, y0, y1 } = part.wall;
+    const [a, b, ends] = h ? [x0, x1, [y0, y1]] : [y0, y1, [x0, x1]];
+    for (const c of ends) {
+      if (runs.some((r) => r.h === h && Math.abs(r.c - c) <= FAR_BEARING && r.a <= a + 0.35 && r.b >= b - 0.35)) continue;
+      const cross = runs.filter((r) => r.h !== h && c > r.a + EPS && c < r.b - EPS).map((r) => r.c);
+      const lo = Math.max(...cross.filter((t) => t <= a + 0.35));
+      const hi = Math.min(...cross.filter((t) => t >= b - 0.35));
+      if (Number.isFinite(lo) && Number.isFinite(hi) && hi - lo > 0.4 && hi - lo <= MAX_OPEN_SPAN) runs = merge([...runs, { h, c, a: lo, b: hi, wall: false, ext: false }]);
+    }
+  }
   return runs;
 }
 

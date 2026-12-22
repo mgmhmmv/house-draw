@@ -26,7 +26,7 @@ import { checkDoors, solveDoors } from '../src/engine/doors';
 import { siteClimate, windPressure } from '../src/engine/climate';
 import { gutterCapacity, pipeCapacity, rainwaterDesign } from '../src/engine/rainwater';
 import { roomAtPoint } from '../src/engine/doors';
-import { onOneSlope } from '../src/engine/solarFit';
+import { onOneSlope, roofSlopes } from '../src/engine/solarFit';
 import { computeSolarArrayLayout } from '../src/engine/geometry';
 import { siteLayout } from '../src/app/drawing/model3d/site';
 import { layoutProblems } from '../shared/standards';
@@ -472,6 +472,23 @@ test('sectioned roof: 3D frame, bills and sheet agree with the roof loads', () =
   const page = structuralPages(m).find((p) => p.title === 'Roof load plan')!.body;
   assert.ok(page.includes('OPEN DECK') && page.includes(`>T${r.trusses.length}<`) && !page.includes(`>T${r.trusses.length + 1}<`));
 });
+test('sloping plane past the last columns: a cross beam under its end, and panels sit on it', () => {
+  const { m, shed } = sectioned();
+  const z = m.roof.sections![1].eaveZ;
+  const x0 = shed.x0;
+  const x1 = shed.x1;
+  // The mono-pitch as a plain plane, stopping short of the south columns.
+  const end = shed.y1 - 1.2;
+  const pts = [{ x: x0, y: end, z: z }, { x: x1, y: end, z: z }, { x: x1, y: shed.y0, z: z + 0.5 }, { x: x0, y: shed.y0, z: z + 0.5 }];
+  const before = tiedRuns(m, m.levels.length - 1).filter((r) => r.h && Math.abs(r.c - end) < 0.1).length;
+  m.roof = { ...m.roof, sections: [{ type: 'plane', x0, x1, y0: shed.y0, y1: end, eaveZ: z, pitchDeg: 8, overhang: 0, pts }] };
+  assert.equal(before, 0);
+  assert.equal(tiedRuns({ ...m }, m.levels.length - 1).filter((r) => r.h && Math.abs(r.c - end) < 0.1).length, 1);
+  const slopes = roofSlopes({ ...m });
+  assert.equal(slopes.length, 1);
+  assert.equal(slopes[0].side, 'south');
+});
+
 test('sectioned gable and hip: each section has its own trusses, numbered straight through', () => {
   const m = buildFromDesign(two, meta);
   const z = m.levels[1].elevation + m.levels[1].floorToFloorHeight;

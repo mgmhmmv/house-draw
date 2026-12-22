@@ -5,6 +5,7 @@
  */
 import { getSolarConfig, type BuildingProject, type Point2D } from '../model/types';
 import { moduleOf, PV_MODULE } from '../model/pvModule';
+import { roofParts, type RoofPart } from './roofParts';
 
 export const SOLAR_EDGE = 0.4;
 
@@ -28,15 +29,14 @@ export interface Slope {
   eaveZ?: number;
 }
 
+/** A single sloping plane whose outline is a plain rectangle: panels go on it as on a mono-pitch. */
+const rectPlane = (p: RoofPart) => p.section.type === 'plane' && p.pitched && Math.abs(p.area - (p.eave.x1 - p.eave.x0) * (p.eave.y1 - p.eave.y0)) < 0.01;
+
 /** A mono-pitch roof section as one slope: its own outline (with overhang), pitch and eave height. */
-function shedSectionSlope(m: BuildingProject, sec: NonNullable<BuildingProject['roof']['sections']>[number]): Slope {
-  const oh = sec.overhang ?? m.roof.overhang;
-  const x0 = sec.x0 - oh;
-  const x1 = sec.x1 + oh;
-  const y0 = sec.y0 - oh;
-  const y1 = sec.y1 + oh;
-  const a = (Math.max(2, sec.pitchDeg) * Math.PI) / 180;
-  const side = ({ S: 'south', N: 'north', E: 'east', W: 'west' } as const)[sec.slopeTo ?? 'S'];
+function sectionSlope(part: RoofPart): Slope {
+  const { x0, x1, y0, y1 } = part.eave;
+  const a = (part.pitchDeg * Math.PI) / 180;
+  const side = ({ S: 'south', N: 'north', E: 'east', W: 'west' } as const)[part.slopeTo ?? 'S'];
   const h = side === 'north' || side === 'south';
   const half = (h ? x1 - x0 : y1 - y0) / 2;
   const depth = h ? y1 - y0 : x1 - x0;
@@ -46,16 +46,16 @@ function shedSectionSlope(m: BuildingProject, sec: NonNullable<BuildingProject['
   const up = { north: { x: 0, y: 1 }, south: { x: 0, y: -1 }, west: { x: 1, y: 0 }, east: { x: -1, y: 0 } }[side];
   const o = { north: { x: cx, y: y0 }, south: { x: cx, y: y1 }, west: { x: x0, y: cy }, east: { x: x1, y: cy } }[side];
   const P = (q: number, t: number) => ({ x: o.x + u.x * q + up.x * t, y: o.y + u.y * q + up.y * t });
-  return { side, u, up, o, half, depth, halfAt: () => half, cos: Math.cos(a), tan: Math.tan(a), eaveZ: sec.eaveZ, pts: [P(-half, 0), P(half, 0), P(half, depth), P(-half, depth)] };
+  return { side, u, up, o, half, depth, halfAt: () => half, cos: Math.cos(a), tan: Math.tan(a), eaveZ: part.eaveZ, pts: [P(-half, 0), P(half, 0), P(half, depth), P(-half, depth)] };
 }
 
 /**
  * The slopes of a simple pitched roof (hip, gable, mono-pitch), or of a sectioned roof's
- * mono-pitch sections; none for a flat roof.
+ * mono-pitch sections and sloping planes; none for a flat roof.
  */
 export function roofSlopes(m: BuildingProject): Slope[] {
   const top = m.levels[m.levels.length - 1];
-  if (m.roof.sections?.length) return m.roof.sections.filter((sec) => sec.type === 'shed').map((sec) => shedSectionSlope(m, sec));
+  if (m.roof.sections?.length) return roofParts(m).filter((p) => p.section.type === 'shed' || rectPlane(p)).map(sectionSlope);
   if (!top || m.roof.type === 'flat') return [];
   let x0 = Infinity;
   let y0 = Infinity;

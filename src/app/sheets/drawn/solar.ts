@@ -10,6 +10,9 @@ import { moduleLabel, moduleOf, pvString } from '../../../model/pvModule';
 import type { ElectricalSLDReport } from '../../../engine/mepEngine';
 import type { LoadCalculationReport } from '../../../engine/loadCalc';
 import { computeSolarArrayLayout } from '../../../engine/geometry';
+import { roofParts } from '../../../engine/roofParts';
+import { panelRects, slopeAt } from '../../../engine/solarMove';
+import { roofSlopes, SOLAR_EDGE } from '../../../engine/solarFit';
 import { chooseScale, DRAWING_AREA, type LegendEntry } from '../../../export/sheet';
 import { CIRC, COLD, COOL, dataBox, INK, INK2, INK3, L, POWER, RECT, RULE, SOLAR, T, table, TW } from './svg';
 import type { DrawnPage } from './electrical';
@@ -34,10 +37,7 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
   // Where each module is fixed: on a roof slope, on a canopy over a deck or terrace, or on low
   // frames on a flat roof.
   const sections = model.roof.sections ?? [];
-  const inRect = (x: number, y: number, s: { x0: number; y0: number; x1: number; y1: number; overhang?: number }) => {
-    const oh = s.overhang ?? model.roof.overhang;
-    return x >= s.x0 - oh && x <= s.x1 + oh && y >= s.y0 - oh && y <= s.y1 + oh;
-  };
+  const parts = roofParts(model);
   const inPoly = (pts: { x: number; y: number }[], x: number, y: number) => {
     let inside = false;
     for (let i = 0, j = pts.length - 1; i < pts.length; j = i++)
@@ -46,7 +46,7 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
   };
   const overTerrace = (x: number, y: number) => model.levels.some((l) => l.rooms.some((rm) => (rm.category === 'balcony' || rm.category === 'porch') && rm.polygon.length >= 3 && inPoly(rm.polygon, x, y)));
   const mountOf = (x: number, y: number): Mount => {
-    if (sections.length) return sections.some((s) => s.type !== 'plane' && inRect(x, y, s)) ? 'roof' : overTerrace(x, y) ? 'canopy' : 'roof';
+    if (sections.length) return parts.some((s) => s.pitched && inPoly(s.outline, x, y)) ? 'roof' : overTerrace(x, y) ? 'canopy' : 'roof';
     if (model.roof.type === 'flat') return model.roof.deck ? 'canopy' : 'frame';
     return 'roof';
   };
@@ -54,8 +54,20 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
   const roofSec = sections.find((s) => s.type === 'shed' || s.type === 'gable' || s.type === 'hip');
   const pitch = roofSec?.pitchDeg ?? model.roof.pitchDeg;
   const face = roofSec?.type === 'shed' ? ({ S: 'south', N: 'north', E: 'east', W: 'west' } as const)[roofSec.slopeTo ?? 'S'] : cfg.roofFace ?? 'south';
+  // On a roof of sections, every way the modules face, and how near they come to a roof edge.
+  const slopes = sections.length ? roofSlopes(model) : [];
+  const rects = sections.length ? panelRects(model) : [];
+  const faces = [...new Set(panels.flatMap((q, i) => (mounts[i] === 'roof' ? slopeAt(slopes, q.x, q.y)?.side ?? [] : [])))];
+  const edge = rects.reduce((least, q, i) => {
+    const s = mounts[i] === 'roof' ? slopeAt(slopes, q.x, q.y) : null;
+    if (!s) return least;
+    const [ax, ay] = s.u.x ? [q.width / 2, q.depth / 2] : [q.depth / 2, q.width / 2];
+    const t = (q.x - s.o.x) * s.up.x + (q.y - s.o.y) * s.up.y;
+    const a = Math.abs((q.x - s.o.x) * s.u.x + (q.y - s.o.y) * s.u.y);
+    return Math.min(least, s.half - a - ax, t - ay, s.depth - t - ay);
+  }, SOLAR_EDGE);
   const mountText: Record<Mount, string> = {
-    roof: `Roof, flush on rails, ${pitch}° to ${face}`,
+    roof: `Roof, flush on rails, ${pitch}° to ${faces.length ? faces.join(' and ') : face}`,
     canopy: 'Steel canopy over the deck, 5° to south, 2.6 m clear',
     frame: 'Low frames on the roof slab, 5° to south',
   };
@@ -94,7 +106,7 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
   const planH = A.h - 20;
   p.push(T(planX, planY + 2.6, '1. ARRAY LAYOUT (PLAN)', 2, { w: 700, ls: 0.2 }));
   const pts = model.levels.flatMap((l) => l.walls.flatMap((w) => [w.start, w.end]));
-  for (const s of sections) pts.push({ x: s.x0 - (s.overhang ?? model.roof.overhang), y: s.y0 - (s.overhang ?? model.roof.overhang) }, { x: s.x1 + (s.overhang ?? model.roof.overhang), y: s.y1 + (s.overhang ?? model.roof.overhang) });
+  for (const s of parts) pts.push(...s.outline);
   for (const q of panels) pts.push({ x: q.x - q.width / 2, y: q.y - q.depth / 2 }, { x: q.x + q.width / 2, y: q.y + q.depth / 2 });
   const bx0 = Math.min(...pts.map((q) => q.x)) - 0.6;
   const bx1 = Math.max(...pts.map((q) => q.x)) + 0.6;
@@ -124,15 +136,14 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
     const top = li === model.levels.length - 1;
     for (const w of l.walls) p.push(L(X(w.start.x), Y(w.start.y), X(w.end.x), Y(w.end.y), top ? INK2 : INK3, top ? 0.45 : 0.25));
   });
-  for (const s of sections) {
-    const oh = s.overhang ?? model.roof.overhang;
-    p.push(RECT(X(s.x0 - oh), Y(s.y0 - oh), (s.x1 - s.x0 + 2 * oh) * k, (s.y1 - s.y0 + 2 * oh) * k, { fill: '#F4F3EF', stroke: INK2, sw: 0.3 }));
-    if (s.type === 'shed') {
-      const dir = s.slopeTo ?? 'S';
-      const cx = X((s.x0 + s.x1) / 2);
-      const cy = Y((s.y0 + s.y1) / 2);
+  for (const s of parts) {
+    p.push(`<polygon points="${s.outline.map((q) => `${X(q.x).toFixed(2)},${Y(q.y).toFixed(2)}`).join(' ')}" fill="#F4F3EF" stroke="${INK2}" stroke-width="0.3"/>`);
+    if (s.pitched && s.slopeTo) {
+      const dir = s.slopeTo;
+      const cx = X((s.eave.x0 + s.eave.x1) / 2);
+      const cy = Y((s.eave.y0 + s.eave.y1) / 2);
       const d = { S: [0, 1], N: [0, -1], E: [1, 0], W: [-1, 0] }[dir];
-      p.push(L(cx - d[0] * 4, cy - d[1] * 4, cx + d[0] * 4, cy + d[1] * 4, INK3, 0.25) + T(cx + 1.5, cy - 1, `${s.pitchDeg}° FALL`, 1.4, { c: INK3 }));
+      p.push(L(cx - d[0] * 4, cy - d[1] * 4, cx + d[0] * 4, cy + d[1] * 4, INK3, 0.25) + T(cx + 1.5, cy - 1, `${Math.round(s.pitchDeg * 10) / 10}° FALL`, 1.4, { c: INK3 }));
     }
   }
   // Canopy frames: the outline of each canopy group, dashed.
@@ -180,7 +191,7 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
     p.push(`<rect x="${planX + (si % 3) * 48}" y="${(ky - 1.8 + Math.floor(si / 3) * 3.4).toFixed(2)}" width="3" height="2" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="0.3"/>` + T(planX + 4.5 + (si % 3) * 48, ky + Math.floor(si / 3) * 3.4, `String S${si + 1}: ${n} modules`, 1.6));
   }
   ky += Math.ceil(strings / 3) * 3.4;
-  p.push(TW(planX, ky + 0.6, `Modules kept ${'0.4'} m from roof edges, ridges and verges (wind edge zones). Labels S1.1… give string and position in it, for wiring and commissioning records.`, 1.4, 105, { c: INK3 }, 3).svg);
+  p.push(TW(planX, ky + 0.6, `${edge < SOLAR_EDGE - 0.03 ? `Modules come within ${Math.max(0, edge).toFixed(2)} m of a roof edge, inside the ${SOLAR_EDGE} m wind edge zone: clamps and rails there to be designed for the edge uplift.` : `Modules kept ${SOLAR_EDGE} m from roof edges, ridges and verges (wind edge zones).`} Labels S1.1… give string and position in it, for wiring and commissioning records.`, 1.4, 105, { c: INK3 }, 3).svg);
 
   /* ── Right column: data, strings, protection, energy ────────────── */
   const rx = A.x + planW + 8;
@@ -235,7 +246,7 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
   p.push(tS.svg);
   ry += tS.h + 2;
   const maxV = mod.maxSystemV ?? 1000;
-  p.push(TW(rx, ry + 2.2, `Highest string voltage ${str.vocColdV} V at the coolest cell temperature, under the ${maxV} V module rating and the inverter's DC input limit (check the chosen inverter, usually 1000–1100 V). Fuse at 1.56 × Isc. Module frames and the canopy steel bonded to the main earthing terminal.`, 1.45, 118, { c: INK2 }, 4).svg);
+  p.push(TW(rx, ry + 2.2, `Highest string voltage ${str.vocColdV} V at the coolest cell temperature, under the ${maxV} V module rating and the inverter's DC input limit (check the chosen inverter, usually 1000–1100 V). Fuse at 1.56 × Isc. Module frames and ${canopyIdx.length ? 'the canopy steel' : 'mounting rails'} bonded to the main earthing terminal.`, 1.45, 118, { c: INK2 }, 4).svg);
   ry += 4 * 1.45 * 1.3 + 4;
 
   // Energy balance: a bar for each, to one scale.
@@ -264,7 +275,9 @@ export function solarPage(model: BuildingProject, lc: LoadCalculationReport, r: 
   // Notes.
   const notes = [
     'Grid connection and net metering to be approved by the utility (STELCO / FENAKA) before installation; inverter with anti-islanding to IEC 62116 / IEC 61727.',
-    'Roof fixings into the purlins and the canopy frame to be designed for the site wind (BS 6399-2 / cyclone zone) by the structural engineer; canopy posts on the deck slab with flashed base plates.',
+    canopyIdx.length
+      ? 'Roof fixings into the purlins and the canopy frame to be designed for the site wind (BS 6399-2 / cyclone zone) by the structural engineer; canopy posts on the deck slab with flashed base plates.'
+      : 'Module fixings to be designed for the site wind (BS 6399-2 / cyclone zone) by the structural engineer; on a sheeted roof, into the purlins.',
     'Installation and commissioning to IEC 62548 and IEC 62446-1: polarity, Voc and Isc of each string, insulation resistance, and earth continuity recorded.',
     'Clean modules every 1–3 months (salt and dust); keep a 0.6 m access path to every module.',
   ];

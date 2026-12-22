@@ -693,7 +693,10 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
   for (const k of decks) {
     p.push(RECT(M.X(k.x0), M.Y(k.y0), (k.x1 - k.x0) * m, (k.y1 - k.y0) * m, { fill: 'none', stroke: INK3, sw: 0.2, dash: '0.8 0.8' }));
     const cx = M.X((k.x0 + k.x1) / 2);
-    const cy = M.Y((k.y0 + k.y1) / 2);
+    // Clear of a roof reaching over the deck and its truss marks; under the deck when there is no room.
+    const over = zoned.filter((q) => q.eave.x0 < k.x1 && q.eave.x1 > k.x0 && q.eave.y0 <= k.y0 + 0.5 && q.eave.y1 > k.y0 - 0.5 && q.eave.y1 < k.y1).map((q) => M.Y(q.eave.y1) + 6.5);
+    const from = Math.max(M.Y(k.y0), ...over);
+    const cy = M.Y(k.y1) - from > 6 ? (from + M.Y(k.y1)) / 2 : M.Y(k.y1) + 3;
     if ((k.y1 - k.y0) * m > 15 && (k.x1 - k.x0) * m > 18) p.push(T(cx, cy, 'OPEN DECK', 1.8, { w: 700, c: INK2, a: 'middle' }) + T(cx, cy + 2.6, 'no roof', 1.6, { c: INK2, a: 'middle' }));
   }
   for (const q of slabs) {
@@ -701,6 +704,7 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
     p.push(RECT(M.X(e.x0), M.Y(e.y0), (e.x1 - e.x0) * m, (e.y1 - e.y0) * m, { fill: '#ECEDEF', sw: 0.3 }));
     p.push(T(M.X((e.x0 + e.x1) / 2), M.Y((e.y0 + e.y1) / 2), `SECTION ${q.part!.no}`, 1.7, { w: 700, a: 'middle' }) + T(M.X((e.x0 + e.x1) / 2), M.Y((e.y0 + e.y1) / 2) + 2.4, 'RC slab', 1.6, { c: INK2, a: 'middle' }));
   }
+  const trussMarks: string[] = []; // over every section, so a neighbour does not hide them
   for (const q of zoned) {
     const e = q.eave;
     const W = e.x1 - e.x0;
@@ -737,7 +741,12 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
       const y = M.Y(t.a.y);
       p.push(L(x, y, M.X(t.b.x), M.Y(t.b.y), INK, 0.22));
       if (i % every && i !== q.trusses.length - 1) return;
-      if (q.alongX) p.push(T(x, M.Y(e.y1) + 3, t.tag, 1.6, { w: 700, a: 'middle' }) + T(x, M.Y(e.y1) + 5.2, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318', a: 'middle' }));
+      // Against another section: inside this one's edge instead.
+      const beside = zoned.some((o) => o !== q && (q.alongX ? Math.abs(o.eave.y0 - e.y1) < 0.6 && t.a.x > o.eave.x0 - 0.3 && t.a.x < o.eave.x1 + 0.3 : Math.abs(o.eave.x0 - e.x1) < 0.6 && t.a.y > o.eave.y0 - 0.3 && t.a.y < o.eave.y1 + 0.3));
+      if (beside) {
+        const halo = (dx: number, dy: number, text: string, size: number, fill: string) => `<text x="${(q.alongX ? Math.min(Math.max(x, M.X(e.x0) + 3), M.X(e.x1) - 3) : M.X(e.x1) - 5 + dx).toFixed(2)}" y="${(q.alongX ? M.Y(e.y1) - 7 + dy : y + dy - 1).toFixed(2)}" font-size="${size}" font-weight="700" fill="${fill}" text-anchor="middle" stroke="#fff" stroke-width="0.6" style="paint-order:stroke">${text}</text>`;
+        trussMarks.push(halo(0, 0, t.tag, 1.6, INK) + halo(0, 2.2, `↑${t.net.toFixed(1)}`, 1.45, '#B42318'));
+      } else if (q.alongX) p.push(T(x, M.Y(e.y1) + 3, t.tag, 1.6, { w: 700, a: 'middle' }) + T(x, M.Y(e.y1) + 5.2, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318', a: 'middle' }));
       else p.push(T(M.X(e.x1) + 1.5, y + 0.3, t.tag, 1.6, { w: 700 }) + T(M.X(e.x1) + 6, y + 0.3, `↑${t.net.toFixed(1)}`, 1.45, { c: '#B42318' }));
     });
     const zoneText = (x: number, y: number, z: 'F' | 'G' | 'H' | 'J') => `<text x="${M.X(x).toFixed(2)}" y="${(M.Y(y) + 0.8).toFixed(2)}" font-size="2" font-weight="700" fill="${INK}" text-anchor="middle" stroke="#fff" stroke-width="0.6" style="paint-order:stroke">${z} ${q.zone[z].toFixed(2)}</text>`;
@@ -761,6 +770,7 @@ function roofPage(model: BuildingProject, d: StructuralDesign): DrawnPage {
     p.push(L(M.X(e.x0), M.Y(e.y0) - 3, M.X(e.x0 + k4x), M.Y(e.y0) - 3, INK2, 0.15) + T(M.X(e.x0 + k4x / 2), M.Y(e.y0) - 3.8, `e/4 = ${mm(k4x)}`, 1.5, { a: 'middle' }));
     p.push(L(M.X(e.x0) - 3, M.Y(e.y0), M.X(e.x0) - 3, M.Y(e.y0 + k10), INK2, 0.15) + T(M.X(e.x0) - 3.8, M.Y(e.y0 + k10 / 2), `e/10 = ${mm(k10)}`, 1.4, { a: 'end' }));
   }
+  p.push(...trussMarks);
   // Grid letters along the top, from the plan.
   for (const a of model.grid.xAxes) p.push(L(M.X(a.coord), M.Y(v.y0) - 6, M.X(a.coord), M.Y(v.y0), INK3, 0.12, '2 0.8 0.5 0.8'));
   let lastX = -99;

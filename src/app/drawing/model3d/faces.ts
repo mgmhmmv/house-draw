@@ -21,6 +21,8 @@ import { FACADE_MATERIAL_OPTIONS, ROOF_MATERIAL_OPTIONS } from '../../../compone
 import { wallFrame } from '../plan/kernel';
 import polygonClipping, { type MultiPolygon, type Polygon as PCPolygon } from 'polygon-clipping';
 import { computeSolarArrayLayout } from '../../../engine/geometry';
+import { roofParts } from '../../../engine/roofParts';
+import { tiedRuns } from '../../../engine/structure';
 
 export interface V3 {
   x: number;
@@ -1419,6 +1421,52 @@ function solarFaces(model: BuildingProject, planes: { pts: V3[] }[]): Face[] {
   return faces;
 }
 
+/**
+ * The posts and beams that carry a sloping roof plane over open floor (a deck or terrace): nothing
+ * else hides or holds it there. Where a full-height wall stands they are inside the wall.
+ */
+function openRoofFrame(model: BuildingProject, fill: string): Face[] {
+  const faces: Face[] = [];
+  const seen = new Set<string>();
+  const add = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    const key = [x0, y0, x1, y1].map((q) => q.toFixed(2)).join();
+    if (seen.has(key)) return;
+    seen.add(key);
+    faces.push(...box(x0, y0, z0, x1, y1, z1, 'wall', fill, 1), { kind: 'wall', fill, order: 1, n: v(0, 0, -1), pts: [v(x0, y1, z0), v(x1, y1, z0), v(x1, y0, z0), v(x0, y0, z0)] });
+  };
+  for (const part of roofParts(model)) {
+    if (part.section.type !== 'plane' || !part.pitched) continue;
+    const lvl = model.levels[part.level];
+    const head = lvl.elevation + lvl.floorToFloorHeight;
+    const { eave: e } = part;
+    const walled = (x: number, y: number) =>
+      lvl.walls.some((w) => {
+        const len = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) || 1;
+        const t = ((x - w.start.x) * (w.end.x - w.start.x) + (y - w.start.y) * (w.end.y - w.start.y)) / len;
+        const d = Math.abs((x - w.start.x) * (w.end.y - w.start.y) - (y - w.start.y) * (w.end.x - w.start.x)) / len;
+        return w.height >= lvl.floorToFloorHeight - 0.4 && t > -0.12 && t < len + 0.12 && d < 0.12;
+      });
+    for (const r of tiedRuns(model, part.level)) {
+      const [c0, c1, a0, a1] = r.h ? [e.y0, e.y1, e.x0, e.x1] : [e.x0, e.x1, e.y0, e.y1];
+      if (r.c < c0 - 0.35 || r.c > c1 + 0.35) continue;
+      // From post to post: as far as the first post beyond the roof edge.
+      const posts = lvl.columns.filter((c) => Math.abs((r.h ? c.position.y : c.position.x) - r.c) < 0.15).map((c) => ({ c, t: r.h ? c.position.x : c.position.y })).sort((p, q) => p.t - q.t);
+      const stops = [...new Set([r.a, r.b, ...posts.map((p) => p.t)])].filter((t) => t >= r.a - 0.05 && t <= r.b + 0.05).sort((p, q) => p - q);
+      for (let i = 1; i < stops.length; i++) {
+        const [a, b] = [stops[i - 1], stops[i]];
+        if (b - a < 0.2 || b < a0 + 0.1 || a > a1 - 0.1) continue;
+        const mid = (a + b) / 2;
+        if (!walled(r.h ? mid : r.c, r.h ? r.c : mid)) add(r.h ? a : r.c - 0.1, r.h ? r.c - 0.1 : a, head - 0.25, r.h ? b : r.c + 0.1, r.h ? r.c + 0.1 : b, head);
+        for (const p of posts) {
+          const { x, y } = p.c.position;
+          if ((Math.abs(p.t - a) < 0.05 || Math.abs(p.t - b) < 0.05) && !walled(x, y)) add(x - p.c.width / 2, y - p.c.depth / 2, lvl.elevation, x + p.c.width / 2, y + p.c.depth / 2, head);
+        }
+      }
+    }
+  }
+  return faces;
+}
+
 export function buildFrame(model: BuildingProject): BuildingFrame {
   const facade = FACADE_MATERIAL_OPTIONS.find((o) => o.id === getDesignConfig(model).exteriorFacade)?.base ?? '#eef2f6';
   const wallFill = tint(facade, 0.35);
@@ -1449,7 +1497,7 @@ export function buildFrame(model: BuildingProject): BuildingFrame {
 
   const top = model.levels[model.levels.length - 1];
   const roof = roofFaces(model, top, eaveZ);
-  faces.push(...roof.faces);
+  faces.push(...roof.faces, ...openRoofFrame(model, wallFill));
   const hasSections = !!(model.roof.sections && model.roof.sections.length);
   const rain = hasSections ? { faces: [], drainage: null } : drainageFor(model, top, eaveZ);
   faces.push(...rain.faces);

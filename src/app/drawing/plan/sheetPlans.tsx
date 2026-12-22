@@ -35,6 +35,12 @@ export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingPr
   const b = frame.bounds;
   const flat = model.roof.type === 'flat';
   const parts = roofParts(model);
+  /** A level slab with a higher roof over the middle of it is not seen from above. */
+  const partOverSlab = (q: (typeof parts)[number]) => {
+    const cx = (q.eave.x0 + q.eave.x1) / 2;
+    const cy = (q.eave.y0 + q.eave.y1) / 2;
+    return parts.some((r) => r.eaveZ > q.topZ + 0.5 && cx > r.eave.x0 && cx < r.eave.x1 && cy > r.eave.y0 && cy < r.eave.y1);
+  };
   const solar = frame.faces.filter((f) => f.kind === 'solar');
   const panelBoxes = solar.map((f) => ({ minX: Math.min(...f.pts.map((q) => q.x)), maxX: Math.max(...f.pts.map((q) => q.x)), minY: Math.min(...f.pts.map((q) => q.y)), maxY: Math.max(...f.pts.map((q) => q.y)) }));
 
@@ -182,7 +188,7 @@ export function RoofPlan({ model, k, movable, active, bad }: { model: BuildingPr
           <text key={q.no} x={q.slopeTo === 'E' ? q.eave.x1 - 0.7 : q.slopeTo === 'W' ? q.eave.x0 + 0.7 : (q.eave.x0 + q.eave.x1) / 2} y={q.slopeTo === 'N' ? q.eave.y0 + 0.1 + tSmall : q.slopeTo === 'E' || q.slopeTo === 'W' ? (q.eave.y0 + q.eave.y1) / 2 : q.eave.y1 - 0.1} fontSize={tSmall} fontWeight={600} fill={INK_2} textAnchor="middle" stroke="#F3EFE7" strokeWidth={3} style={{ paintOrder: 'stroke' }}>
             EAVE {lvl(q.eaveZ)}
           </text>
-        ) : (
+        ) : partOverSlab(q) ? null : (
           <text key={q.no} x={(q.eave.x0 + q.eave.x1) / 2} y={(q.eave.y0 + q.eave.y1) / 2} fontSize={tSmall} fontWeight={600} fill={INK_2} textAnchor="middle">
             FLAT SLAB {lvl(q.eaveZ)}
           </text>
