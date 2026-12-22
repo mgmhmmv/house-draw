@@ -489,6 +489,25 @@ test('sloping plane past the last columns: a cross beam under its end, and panel
   assert.equal(slopes[0].side, 'south');
 });
 
+test('two slopes meeting at a ridge: trusses overhang at the eave only, never past the ridge', () => {
+  const { m, shed } = sectioned();
+  const { x0, x1, y0, y1 } = shed;
+  const z = m.roof.sections![1].eaveZ;
+  const ridge = (y0 + y1) / 2;
+  const top = z + 0.6;
+  const base = { type: 'plane' as const, x0, x1, pitchDeg: 8, overhang: 0 };
+  // The north slope runs 1.4 m past its wall; the south one stops 0.3 m past.
+  const north = [{ x: x1, y: y0 - 1.4, z }, { x: x0, y: y0 - 1.4, z }, { x: x0, y: ridge, z: top }, { x: x1, y: ridge, z: top }];
+  const south = [{ x: x0, y: y1 + 0.3, z }, { x: x1, y: y1 + 0.3, z }, { x: x1, y: ridge, z: top }, { x: x0, y: ridge, z: top }];
+  m.roof = { ...m.roof, sections: [{ ...base, y0, y1: ridge, eaveZ: z, pts: north }, { ...base, y0: ridge, y1, eaveZ: z, pts: south }] };
+  const f = roofFraming({ ...m })!;
+  const half = f.trussCount / 2;
+  const ys = (first: boolean) => f.members.filter((q) => q.n && q.n <= half === first).flatMap((q) => [q.a.y, q.b.y]);
+  assert.ok(Math.max(...ys(true)) <= ridge + 1e-6, 'north trusses stop at the ridge');
+  assert.ok(Math.min(...ys(false)) >= ridge - 1e-6, 'south trusses stop at the ridge');
+  assert.ok(Math.min(...ys(true)) < y0 - 1.2 && Math.max(...ys(false)) > y1 + 0.1, 'tails still reach the eaves');
+});
+
 test('sectioned gable and hip: each section has its own trusses, numbered straight through', () => {
   const m = buildFromDesign(two, meta);
   const z = m.levels[1].elevation + m.levels[1].floorToFloorHeight;

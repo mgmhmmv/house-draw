@@ -106,6 +106,8 @@ interface Bay {
   /** Wall box, and how far the eaves run past it. */
   b: { minX: number; maxX: number; minY: number; maxY: number };
   oh: number;
+  /** The same at each end of a truss, when they differ: a slope overhangs at its eave, not at its ridge. */
+  ohEnds?: [number, number];
   alongX: boolean;
   hip: boolean;
   plates: [{ x: number; y: number }, { x: number; y: number }][];
@@ -139,6 +141,7 @@ export function roofFraming(model: BuildingProject): RoofFraming | null {
         eaveZ: part.eaveZ,
         b: { minX: w.x0, maxX: w.x1, minY: w.y0, maxY: w.y1 },
         oh: part.overhang,
+        ohEnds: part.alongX ? [Math.max(0, w.y0 - part.eave.y0), Math.max(0, part.eave.y1 - w.y1)] : [Math.max(0, w.x0 - part.eave.x0), Math.max(0, part.eave.x1 - w.x1)],
         alongX: part.alongX,
         hip: part.shape === 'hip',
         plates: walls.map((q) => [q.start, q.end]),
@@ -179,6 +182,7 @@ function frameBay(model: BuildingProject, frame: Bay): RoofFraming | null {
   const spacing = Math.min(2.4, Math.max(0.3, cfg.spacing));
   const purlinSpacing = Math.min(2, Math.max(0.2, cfg.purlinSpacing));
   const { b, oh, alongX } = frame;
+  const [ohA, ohB] = frame.ohEnds ?? [oh, oh];
   const planes = frame.planes.map(planeOf);
   if (!planes.length) return null;
   const skin = (x: number, y: number) => Math.min(...planes.map((p) => p.z(x, y)));
@@ -224,10 +228,10 @@ function frameBay(model: BuildingProject, frame: Bay): RoofFraming | null {
       };
       // Top chord: follow the covering, eave to eave, breaking only where the slope changes.
       // Tails stop behind the fascia, as plumb-cut rafter ends do.
-      const tail = Math.max(0, oh - 0.12);
+      const [tailA, tailB] = [ohA, ohB].map((o) => Math.max(0, o - 0.12));
       const ts: number[] = [];
-      for (let t = t0 - tail; t <= t1 + tail + 1e-6; t += 0.25) ts.push(Math.min(t, t1 + tail));
-      if (ts[ts.length - 1] < t1 + tail - 1e-6) ts.push(t1 + tail);
+      for (let t = t0 - tailA; t <= t1 + tailB + 1e-6; t += 0.25) ts.push(Math.min(t, t1 + tailB));
+      if (ts[ts.length - 1] < t1 + tailB - 1e-6) ts.push(t1 + tailB);
       const pts = ts.map((t) => ({ t, z: topAt(t) }));
       const keep = pts.filter((p, k) => {
         if (k === 0 || k === pts.length - 1) return true;
@@ -252,8 +256,8 @@ function frameBay(model: BuildingProject, frame: Bay): RoofFraming | null {
           if (Math.abs(a.z - c.z) > dc * 1.5) members.push({ kind: 'web', a, b: c, sec: meta.web, up: UP, n });
         }
       });
-      const ma = alongX ? { x: s, y: t0 - oh } : { x: t0 - oh, y: s };
-      const mb = alongX ? { x: s, y: t1 + oh } : { x: t1 + oh, y: s };
+      const ma = alongX ? { x: s, y: t0 - ohA } : { x: t0 - ohA, y: s };
+      const mb = alongX ? { x: s, y: t1 + ohB } : { x: t1 + ohB, y: s };
       marks.push({ a: ma, b: mb, tag: `T${n}` });
     }
   }
@@ -321,8 +325,8 @@ function frameBay(model: BuildingProject, frame: Bay): RoofFraming | null {
     const joists = frame.lines?.map((l) => ({ ...l, s: Math.min(s1, Math.max(s0, l.s)) })) ?? Array.from({ length: nJ }, (_, i) => ({ s: s0 + ((s1 - s0) * i) / (nJ - 1), t0: w0, t1: w1 }));
     for (const [i, { s, t0, t1 }] of joists.entries()) {
       members.push({ kind: 'joist', a: P(s, t0, plateTop + meta.joist.d / 2), b: P(s, t1, plateTop + meta.joist.d / 2), sec: meta.joist, up: UP });
-      const ma = alongX ? { x: s, y: t0 - oh } : { x: t0 - oh, y: s };
-      const mb = alongX ? { x: s, y: t1 + oh } : { x: t1 + oh, y: s };
+      const ma = alongX ? { x: s, y: t0 - ohA } : { x: t0 - ohA, y: s };
+      const mb = alongX ? { x: s, y: t1 + ohB } : { x: t1 + ohB, y: s };
       marks.push({ a: ma, b: mb, tag: `R${i + 1}` });
     }
   }
