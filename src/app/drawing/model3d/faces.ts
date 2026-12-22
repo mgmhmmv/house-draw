@@ -1438,7 +1438,7 @@ function openRoofFrame(model: BuildingProject, fill: string): Face[] {
     if (part.section.type !== 'plane' || !part.pitched) continue;
     const lvl = model.levels[part.level];
     const head = lvl.elevation + lvl.floorToFloorHeight;
-    const { eave: e } = part;
+    const { eave: e, wall: w0 } = part;
     const walled = (x: number, y: number) =>
       lvl.walls.some((w) => {
         const len = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) || 1;
@@ -1447,9 +1447,9 @@ function openRoofFrame(model: BuildingProject, fill: string): Face[] {
         return w.height >= lvl.floorToFloorHeight - 0.4 && t > -0.12 && t < len + 0.12 && d < 0.12;
       });
     for (const r of tiedRuns(model, part.level)) {
-      const [c0, c1, a0, a1] = r.h ? [e.y0, e.y1, e.x0, e.x1] : [e.x0, e.x1, e.y0, e.y1];
+      const [c0, c1, a0, a1] = r.h ? [e.y0, e.y1, w0.x0, w0.x1] : [e.x0, e.x1, w0.y0, w0.y1];
       if (r.c < c0 - 0.35 || r.c > c1 + 0.35) continue;
-      // From post to post: as far as the first post beyond the roof edge.
+      // From post to post, as far as the trusses bear: an overhang alone does not carry the frame into the next bay.
       const posts = lvl.columns.filter((c) => Math.abs((r.h ? c.position.y : c.position.x) - r.c) < 0.15).map((c) => ({ c, t: r.h ? c.position.x : c.position.y })).sort((p, q) => p.t - q.t);
       const stops = [...new Set([r.a, r.b, ...posts.map((p) => p.t)])].filter((t) => t >= r.a - 0.05 && t <= r.b + 0.05).sort((p, q) => p - q);
       for (let i = 1; i < stops.length; i++) {
