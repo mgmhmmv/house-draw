@@ -180,7 +180,7 @@ function ElectricalSheetReport({ model, onCommit }: { model: BuildingProject; on
                 ['Inverter', `${fmt(pv.inverterKW, 1)} kW ${pv.batteryKWh > 0 ? 'hybrid' : 'on-grid'}`],
                 ['Battery', pv.batteryKWh > 0 ? `${fmt(pv.batteryKWh, 1)} kWh LiFePO4` : 'None (On-Grid)'],
                 ['DC cable / isolator', `${pv.dcCableSpec} · ${pv.dcIsolatorSpec}`],
-                ['AC breaker', lc.isThreePhase ? `RCBO B${[16, 20, 25, 32, 40, 50, 63].find((a) => a >= ((pv.inverterKW * 1000) / (Math.sqrt(3) * 400)) * 1.25) ?? 20} 4P 30 mA Type A` : pv.acBreakerSpec],
+                ['AC breaker', pv.acBreakerSpec],
               ]}
             />
           </div>
@@ -196,7 +196,8 @@ const STEP = 118;
 
 /** "20A Type B RCBO (30mA)" → ["20A", "RCBO 30mA"]: short enough to sit beside a branch. */
 function shortRating(full: string): string[] {
-  const amps = full.match(/\d+\s*A\b/)?.[0]?.replace(/\s/g, '') ?? full.split(' ')[0];
+  const curve = full.match(/\b[BCD]\d+\b(?: [1-4]P)?/)?.[0]; // "RCBO B20 4P 30 mA" → "B20 4P"
+  const amps = curve ?? full.match(/\d+\s*A\b/)?.[0]?.replace(/\s/g, '') ?? full.split(' ')[0];
   const kind = full.match(/RCBO|RCCB|MCCB|MCB|Isolator/i)?.[0] ?? '';
   const ma = full.match(/\d+\s*mA/)?.[0]?.replace(/\s/g, '') ?? '';
   return [amps, [kind, ma].filter(Boolean).join(' ')].filter(Boolean);
@@ -334,13 +335,13 @@ function SingleLine({ r }: { r: ElectricalSLDReport }) {
                     PV array
                   </text>
                   <text x={sx + 58} y={47} fontSize={10} fill={INK_3}>
-                    {fmt(pv.arrayKwp, 2)} kWp · {pv.stringsCount} strings
+                    {fmt(pv.arrayKwp, 2)} kWp · {pv.stringsCount} string{pv.stringsCount > 1 ? 's' : ''}
                   </text>
                 </g>
                 <line x1={sx} y1={60} x2={sx} y2={84} stroke={INK} strokeWidth={1.4} />
                 <Box x={sx - 34} y={84} w={68} h={26} title="DC isolator" />
                 <line x1={sx} y1={110} x2={sx} y2={132} stroke={INK} strokeWidth={1.4} />
-                <Box x={sx - 56} y={132} w={112} h={46} title="Hybrid inverter" sub={`${fmt(pv.inverterKW, 1)} kW`} accent={ACCENT} />
+                <Box x={sx - 56} y={132} w={112} h={46} title={pv.batteryKWh > 0 ? 'Hybrid inverter' : 'On-grid inverter'} sub={`${fmt(pv.inverterKW, 1)} kW`} accent={ACCENT} />
                 {pv.batteryKWh > 0 && (
                   <>
                     <line x1={sx + 56} y1={155} x2={sx + 92} y2={155} stroke={INK} strokeWidth={1.4} />

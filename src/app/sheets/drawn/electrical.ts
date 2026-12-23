@@ -1,4 +1,4 @@
-import { moduleOf } from '../../../model/pvModule';
+import { inverterSpec, moduleOf } from '../../../model/pvModule';
 /**
  * Electrical single-line diagram on A3, from the supply to every point: utility supply, cut-out,
  * meter, isolator, main switch, RCD, SPD, busbar and earthing in the MDB; the solar PV, inverter
@@ -518,10 +518,7 @@ export function electricalPages(model: BuildingProject, topView?: TopView): Draw
   const phaseL2 = lc.isThreePhase ? demandKW / 3 : 0;
   const phaseL3 = lc.isThreePhase ? demandKW / 3 : 0;
   const worstVd = Math.max(r.maxVoltageDropPct, ...boards.map((b) => b.vdPct), 0.7);
-  const invMode = pv.batteryKWh > 0 ? 'hybrid' : 'on-grid';
-  const invAcAmps = lc.isThreePhase ? (pv.inverterKW * 1000) / (Math.sqrt(3) * 400) : (pv.inverterKW * 1000) / 230;
-  const invAcRating = [16, 20, 25, 32, 40, 50, 63].find((a) => a >= invAcAmps * 1.25) ?? 32;
-  const invAcSpec = lc.isThreePhase ? `RCBO B${invAcRating} 4P 30 mA Type A` : `RCBO B${invAcRating} 2P 30 mA Type A`;
+  const { mode: invMode, breakerA: invAcRating, acSpec: invAcSpec } = inverterSpec(pv.inverterKW, pv.batteryKWh, lc.isThreePhase);
   const invAcTicks = lc.isThreePhase ? 5 : 3;
   const invAcTag = lc.isThreePhase ? '3/N/PE' : 'L/N/PE';
   const estDailyYield = lc.solar.estDailyKWh;

@@ -2,7 +2,8 @@ import { waterRoutes } from './waterRoutes';
 import { listedItems, listedPumps, scheduleCircuits } from './scheduleCircuits';
 import { fittingIn } from './furnish';
 import { rainwaterDesign } from './rainwater';
-import { moduleLabel, pvString } from '../model/pvModule';
+import { computeLoadCalculation } from './loadCalc';
+import { inverterSpec, moduleLabel, pvString } from '../model/pvModule';
 import {
   BuildingProject,
   FloorLevel,
@@ -75,7 +76,7 @@ export interface HVACEngineeringReport {
 export interface ElectricalCircuitScheduleRow {
   circuitId: string;
   name: string;
-  phase: 'L1' | 'L2' | 'L3' | '1-Ph';
+  phase: 'L1' | 'L2' | 'L3' | '1-Ph' | '3-Ph';
   loadWatts: number;
   demandFactor: number;
   designAmps: number;
@@ -2603,8 +2604,9 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
   const str = pvString(panelsPerString, solar.module);
   const stringVocV = str.vocV;
   const stringIscA = str.iscA;
-  const acBreakerAmps = solar.inverterKW > 7 ? 40 : 32;
-  const acBreakerSpec = `${acBreakerAmps}A 2P Type B Bi-Dir RCBO (30mA)`;
+  // Same supply phase as the drawn sheets, so the breaker reads the same everywhere.
+  const pvThreePhase = computeLoadCalculation(project).isThreePhase;
+  const acBreakerSpec = inverterSpec(solar.inverterKW, solar.batteryKWh, pvThreePhase).acSpec;
   const sunHours = hvacCfg.climateZone === 'maldives_tropical' ? 5.3 : 4.4;
   const estimatedDailyKWh = Number((arrayKwp * sunHours * 0.84).toFixed(1));
   const netGridDemandKW = Number(
@@ -2614,7 +2616,7 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
   if (solar.enabled) {
     const pvRow = makeRow(
       'CKT-PV',
-      `Solar PV Hybrid Inverter AC Feed (${arrayKwp} kWp / ${solar.batteryKWh} kWh BESS)`,
+      solar.batteryKWh > 0 ? `Solar PV Hybrid Inverter AC Feed (${arrayKwp} kWp / ${solar.batteryKWh} kWh BESS)` : `Solar PV On-Grid Inverter AC Feed (${arrayKwp} kWp)`,
       'L1',
       Math.round(solar.inverterKW * 1000),
       1.0,
@@ -2623,6 +2625,15 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
     );
     pvRow.breakerRating = acBreakerSpec;
     pvRow.cableSpec = '3×6.0mm² CU/XLPE (H07RN-F Bi-Dir)';
+    if (pvThreePhase) {
+      // Shared over three phases: a third of the current in each, and no drop in the neutral.
+      const amps = (solar.inverterKW * 1000) / (Math.sqrt(3) * 400);
+      pvRow.phase = '3-Ph';
+      pvRow.designAmps = Number(amps.toFixed(1));
+      pvRow.cableSpec = '5×6.0mm² CU/XLPE (H07RN-F Bi-Dir)';
+      pvRow.voltageDropV = Number(((pvRow.cableLengthM * amps * 0.01851) / 6).toFixed(2));
+      pvRow.voltageDropPct = Number(((pvRow.voltageDropV / 230) * 100).toFixed(2));
+    }
     circuits.push(pvRow);
   }
 

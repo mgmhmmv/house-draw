@@ -53,3 +53,17 @@ export const PV_MODULE_LABEL = `${PV_MODULE.maker} ${PV_MODULE.model}`;
 /** The project's module and its label. */
 export const moduleOf = (solar: { module?: PVModuleSpec }): PVModuleSpec => solar.module ?? PV_MODULE;
 export const moduleLabel = (solar: { module?: PVModuleSpec }) => (solar.module ? [solar.module.maker, solar.module.model].filter(Boolean).join(' ') : PV_MODULE_LABEL);
+
+/**
+ * The inverter in words and its AC protection, for every drawing, schedule and bill: hybrid only
+ * with a battery, and a breaker at 1.25 × its output current, 4-pole on a 3-phase supply.
+ */
+export function inverterSpec(inverterKW: number, batteryKWh: number, threePhase: boolean) {
+  const amps = (inverterKW * 1000) / (threePhase ? Math.sqrt(3) * 400 : 230);
+  const breakerA = [16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250].find((a) => a >= amps * 1.25) ?? 250;
+  return {
+    mode: batteryKWh > 0 ? ('hybrid' as const) : ('on-grid' as const),
+    breakerA,
+    acSpec: `RCBO B${breakerA} ${threePhase ? '4P' : '2P'} 30 mA Type A`,
+  };
+}
