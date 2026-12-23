@@ -11,7 +11,7 @@ import { computeElectricalSLD, type ElectricalSLDReport } from '../../../engine/
 import { computeLoadCalculation } from '../../../engine/loadCalc';
 import { areaAt, enlarge, largest, steps } from './fill';
 import { listedItems, scheduleCircuits, shortName } from '../../../engine/scheduleCircuits';
-import { solarPage } from './solar';
+import { solarPages } from './solar';
 import { DRAWING_AREA, type LegendEntry } from '../../../export/sheet';
 import { battery, breaker, CIRC, COOL, dataBox, earth, equipPt, fanPt, fuse, heaterPt, HOT, INK, INK2, INK3, inverter, L, LIGHT, lightPt, meter, POWER, pvArray, RECT, socketPt, spd, switchPt, T, table, ticks, TW } from './svg';
 
@@ -1054,8 +1054,8 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { title: 'Electrical schedules', body: p2.join(''), legend: abbr },
     ...(split ? [{ title: 'Electrical supply and notes', body: boxes2.svg, legend: abbr }] : []),
     { title: 'Electrical load calculation', body: sheet3.body, legend: lcAbbr },
-    // Every project with solar gets a sheet on the PV system itself.
-    ...[solarPage(model, lc, r, { mode: invMode, acSpec: invAcSpec, acAmps: invAcRating })].filter((pg): pg is DrawnPage => !!pg),
+    // Every project with solar gets its roof with and without the panels, then a sheet on the PV system itself.
+    ...solarPages(model, lc, r, { mode: invMode, acSpec: invAcSpec, acAmps: invAcRating }),
   ];
 }
 
