@@ -30,7 +30,10 @@ const DIESEL_CO2 = 0.75;
 
 type Mount = 'roof' | 'canopy' | 'frame';
 
-export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r: ElectricalSLDReport, inv: { mode: string; acSpec: string; acAmps: number }): DrawnPage[] {
+/** Draws the 3D model from straight above over a plan box (metres), as an image URL; the app passes it in, tests have none. */
+export type TopView = (model: BuildingProject, box: { x0: number; x1: number; y0: number; y1: number }) => string | null;
+
+export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r: ElectricalSLDReport, inv: { mode: string; acSpec: string; acAmps: number }, topView?: TopView): DrawnPage[] {
   const cfg = getSolarConfig(model);
   if (!cfg.enabled || !lc.solar.enabled) return [];
   const pv = r.solarPV;
@@ -111,7 +114,6 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
   const planY = A.y + 20;
   const planW = 146;
   const planH = A.h - 20;
-  p.push(T(planX, planY + 2.6, '1. ARRAY ON THE ROOF', 2, { w: 700, ls: 0.2 }));
   const pts = model.levels.flatMap((l) => l.walls.flatMap((w) => [w.start, w.end]));
   for (const s of parts) pts.push(...s.outline);
   const frame = buildFrame(model);
@@ -136,7 +138,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
   const by1 = Math.max(...pts.map((q) => q.y)) + 0.6;
   const canopyIdx = panels.map((_, i) => i).filter((i) => mounts[i] === 'canopy');
   /** The roof over the floor plan, fitted in a box on the paper, bare or with the modules on it. */
-  const drawPlan = (planX: number, boxTop: number, planW: number, boxH: number, withPanels: boolean, id: string): { svg: string; scale: number } => {
+  const drawPlan = (planX: number, boxTop: number, planW: number, boxH: number, withPanels: boolean, id: string, picture?: string | null): { svg: string; scale: number } => {
     const p: string[] = [];
     // A standard scale, the largest the plan fits at.
     const fit = chooseScale(bx1 - bx0, by1 - by0, planW, boxH);
@@ -154,6 +156,32 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
     for (const a of model.grid.yAxes) {
       p.push(L(X(bx0 + 0.3), Y(a.coord), X(bx1 - 0.3), Y(a.coord), RULE, 0.15, '2 0.8 0.4 0.8'));
       p.push(CIRC(X(bx0) - 2.4, Y(a.coord), 2.1, { sw: 0.2 }) + T(X(bx0) - 2.4, Y(a.coord) + 0.7, a.label, 1.9, { w: 700, a: 'middle' }));
+    }
+    // Roof sizes, along the bottom and the right.
+    const sizes = () => {
+      const dimOf = (sloped.length ? sloped : planes).flatMap((pl) => pl.pts);
+      const stops = (v: number[]) => [...v].sort((a, b) => a - b).filter((q, i, all) => !i || q - all[i - 1] > 0.02).reduce<number[]>((out, q) => (out.length && q - out[out.length - 1] < 0.3 ? out : [...out, q]), []);
+      const tick = (x: number, y: number) => L(x - 0.7, y + 0.7, x + 0.7, y - 0.7, INK, 0.3);
+      const xs = stops(dimOf.map((q) => q.x));
+      const ys = stops(dimOf.map((q) => q.y));
+      const dy = Y(by1) + 3;
+      const dx = X(bx1) + 3;
+      if (xs.length > 1) p.push(L(X(xs[0]), dy, X(xs[xs.length - 1]), dy, INK2, 0.15));
+      if (ys.length > 1) p.push(L(dx, Y(ys[0]), dx, Y(ys[ys.length - 1]), INK2, 0.15));
+      xs.forEach((q, i) => {
+        p.push(L(X(q), dy - 1.6, X(q), dy + 1, INK3, 0.12) + tick(X(q), dy));
+        if (i) p.push(T((X(q) + X(xs[i - 1])) / 2, dy - 0.7, fmtMM(q - xs[i - 1]), 1.6, { a: 'middle' }));
+      });
+      ys.forEach((q, i) => {
+        p.push(L(dx - 1.6, Y(q), dx + 1, Y(q), INK3, 0.12) + tick(dx, Y(q)));
+        if (i) p.push(T(dx - 0.7, (Y(q) + Y(ys[i - 1])) / 2, fmtMM(q - ys[i - 1]), 1.6, { a: 'middle', rot: -90 }));
+      });
+    };
+    if (picture) {
+      const [x, y, w, h] = [X(bx0), Y(by0), (bx1 - bx0) * k, (by1 - by0) * k];
+      p.push(`<image href="${picture}" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" preserveAspectRatio="none"/>` + RECT(x, y, w, h, { fill: 'none', stroke: INK2, sw: 0.2 }));
+      sizes();
+      return { svg: p.join(''), scale };
     }
     // The floor plan, then the solid roof over it with its ribs running down the slope, the highest last.
     const modBlocks = (withPanels ? panels : []).map((q) => ({ x0: q.x - q.width / 2, x1: q.x + q.width / 2, y0: q.y - q.depth / 2, y1: q.y + q.depth / 2 }));
@@ -267,29 +295,15 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
           p.push(RECT(X(xx) - 0.6, Y(yy) - 0.6, 1.2, 1.2, { fill: INK, stroke: INK, sw: 0.1 }));
         }
     }
-    // Roof sizes, along the bottom and the right.
-    const dimOf = (sloped.length ? sloped : planes).flatMap((pl) => pl.pts);
-    const stops = (v: number[]) => [...v].sort((a, b) => a - b).filter((q, i, all) => !i || q - all[i - 1] > 0.02).reduce<number[]>((out, q) => (out.length && q - out[out.length - 1] < 0.3 ? out : [...out, q]), []);
-    const tick = (x: number, y: number) => L(x - 0.7, y + 0.7, x + 0.7, y - 0.7, INK, 0.3);
-    const xs = stops(dimOf.map((q) => q.x));
-    const ys = stops(dimOf.map((q) => q.y));
-    const dy = Y(by1) + 3;
-    const dx = X(bx1) + 3;
-    if (xs.length > 1) p.push(L(X(xs[0]), dy, X(xs[xs.length - 1]), dy, INK2, 0.15));
-    if (ys.length > 1) p.push(L(dx, Y(ys[0]), dx, Y(ys[ys.length - 1]), INK2, 0.15));
-    xs.forEach((q, i) => {
-      p.push(L(X(q), dy - 1.6, X(q), dy + 1, INK3, 0.12) + tick(X(q), dy));
-      if (i) p.push(T((X(q) + X(xs[i - 1])) / 2, dy - 0.7, fmtMM(q - xs[i - 1]), 1.6, { a: 'middle' }));
-    });
-    ys.forEach((q, i) => {
-      p.push(L(dx - 1.6, Y(q), dx + 1, Y(q), INK3, 0.12) + tick(dx, Y(q)));
-      if (i) p.push(T(dx - 0.7, (Y(q) + Y(ys[i - 1])) / 2, fmtMM(q - ys[i - 1]), 1.6, { a: 'middle', rot: -90 }));
-    });
+    sizes();
     return { svg: p.join(''), scale };
   };
   const boxTop = planY + 8;
   const boxH = planH - 8 - 34; // room under the plan for its dimensions and key
-  const main = drawPlan(planX, boxTop, planW, boxH, true, 'main');
+  // The model itself from above where it can be drawn; the layout sheet has the numbered plan.
+  const picture = topView?.(model, { x0: bx0, x1: bx1, y0: by0, y1: by1 });
+  p.push(T(planX, planY + 2.6, picture ? '1. 3D VIEW FROM ABOVE' : '1. ARRAY ON THE ROOF', 2, { w: 700, ls: 0.2 }));
+  const main = drawPlan(planX, boxTop, planW, boxH, true, 'main', picture);
   const scale = main.scale;
   p.push(main.svg);
   // Under the plan: what is where, and the scale.
@@ -307,7 +321,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
     p.push(`<rect x="${planX + (si % 3) * 48}" y="${(ky - 1.8 + Math.floor(si / 3) * 3.4).toFixed(2)}" width="3" height="2" rx="0.5" fill="#fff" stroke="${c}" stroke-width="0.4"/>` + T(planX + 4.5 + (si % 3) * 48, ky + Math.floor(si / 3) * 3.4, `String S${si + 1}: ${n} modules`, 1.6));
   }
   ky += Math.ceil(strings / 3) * 3.4;
-  p.push(TW(planX, ky + 0.6, `${edge < SOLAR_EDGE - 0.03 ? `Modules come within ${Math.max(0, edge).toFixed(2)} m of a roof edge, inside the ${SOLAR_EDGE} m wind edge zone: clamps and rails there to be designed for the edge uplift.` : `Modules kept ${SOLAR_EDGE} m from roof edges, ridges and verges (wind edge zones).`} Labels S1.1… give string and position in it, for wiring and commissioning records.`, 1.4, 105, { c: INK3 }, 3).svg);
+  p.push(TW(planX, ky + 0.6, `${edge < SOLAR_EDGE - 0.03 ? `Modules come within ${Math.max(0, edge).toFixed(2)} m of a roof edge, inside the ${SOLAR_EDGE} m wind edge zone: clamps and rails there to be designed for the edge uplift.` : `Modules kept ${SOLAR_EDGE} m from roof edges, ridges and verges (wind edge zones).`} ${picture ? 'Module numbers (S1.1…) are on the Solar PV layout sheet.' : 'Labels S1.1… give string and position in it, for wiring and commissioning records.'}`, 1.4, 105, { c: INK3 }, 3).svg);
 
   /* ── Right column: data, strings, protection, energy ────────────── */
   const rx = A.x + planW + 8;

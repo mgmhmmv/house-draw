@@ -7,13 +7,14 @@ import { BarList, Card, DataTable, fmt, Kpis, SheetPage, Specs } from './kit';
 import type { SheetInfo } from '../../export/sheet';
 import { PaperPages } from './drawn/PaperPages';
 import { electricalPages } from './drawn/electrical';
+import { renderTopView } from '../drawing/three/topView';
 import { PaperToggle } from './drawn/PaperToggle';
 import { LoadScheduleEditor } from './LoadScheduleEditor';
 
 /** On paper (as printed) when the title block is known; the report view keeps the working figures. */
 export function ElectricalSheet({ model, paperInfo, onCommit }: { model: BuildingProject; paperInfo?: SheetInfo | null; onCommit?: (m: BuildingProject) => void }) {
   const [paper, setPaper] = useState(true);
-  const pages = useMemo(() => (paperInfo && paper ? electricalPages(model) : null), [model, paperInfo, paper]);
+  const pages = useMemo(() => (paperInfo && paper ? electricalPages(model, renderTopView) : null), [model, paperInfo, paper]);
   return (
     <div className="relative h-full w-full">
       {pages && paperInfo ? <PaperPages pages={pages} info={paperInfo} /> : <ElectricalSheetReport model={model} onCommit={onCommit} />}
