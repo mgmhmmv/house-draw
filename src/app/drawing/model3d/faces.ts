@@ -995,9 +995,22 @@ const PATTERN: Record<string, { along?: number; across?: number; rib?: [number, 
 
 function roofPattern(pts: V3[], n: V3, material: string): { lines: [V3, V3][]; ribs: { a: V3; b: V3; width: number; height: number }[] } {
   const spec = PATTERN[material] ?? { along: 0.5 };
-  const p0 = pts[0];
-  const ex = pts[1].x - p0.x;
-  const ey = pts[1].y - p0.y;
+  // The eave: the longest level edge at the plane's lowest height, whichever way the points run.
+  const zLow = Math.min(...pts.map((p) => p.z));
+  let e0 = 0;
+  let eLen = -1;
+  pts.forEach((p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    const l = Math.hypot(q.x - p.x, q.y - p.y);
+    if (Math.abs(p.z - zLow) < 0.02 && Math.abs(q.z - zLow) < 0.02 && l > eLen) {
+      e0 = i;
+      eLen = l;
+    }
+  });
+  const p0 = pts[e0];
+  const p1 = pts[(e0 + 1) % pts.length];
+  const ex = p1.x - p0.x;
+  const ey = p1.y - p0.y;
   const el = Math.hypot(ex, ey) || 1;
   const u = v(ex / el, ey / el, 0); // along the eave
   // Up-slope direction in the plane: n × u, flipped to climb.

@@ -155,8 +155,11 @@ export function tiedRuns(m: BuildingProject, i: number): BeamRun[] {
   for (let pass = 0; pass < 3; pass++)
     for (const p of cols)
       for (const h of [true, false]) {
-        if (has(p, h)) continue;
+        // A column with a beam on one side only still gets one along a wall on its other side.
+        const one = has(p, h);
         const t0 = h ? p.x : p.y;
+        const open = (dir: 1 | -1) => !runs.some((r) => r.h === h && onRun(r, p, 0.25) && t0 + dir * 0.5 > r.a && t0 + dir * 0.5 < r.b);
+        if (one && (pass > 0 || (!open(1) && !open(-1)))) continue;
         const at = h ? p.y : p.x;
         const onWall = walls.filter((w) => w.h === h && Math.abs(w.c - at) < 0.3 && t0 > w.a - 0.3 && t0 < w.b + 0.3).sort((a, b) => Math.abs(a.c - at) - Math.abs(b.c - at))[0];
         // On the wall's line, or the line of a beam or column it should run into.
@@ -175,8 +178,8 @@ export function tiedRuns(m: BuildingProject, i: number): BeamRun[] {
           const inside = walled || lvl.rooms.some((r) => { const b = boxOf(r); return q.x > b.x0 - 0.05 && q.x < b.x1 + 0.05 && q.y > b.y0 - 0.05 && q.y < b.y1 + 0.05; });
           return inside ? { t: stops[0], len, walled } : null;
         };
-        const both = [reach(1), reach(-1)].filter((x): x is NonNullable<typeof x> => !!x);
-        const use = both.some((x) => x.walled) ? both.filter((x) => x.walled) : pass === 0 ? [] : both.filter((x) => x.len <= MAX_TIE).sort((a, b) => a.len - b.len).slice(0, 1);
+        const both = ([1, -1] as const).filter((dir) => !one || open(dir)).map(reach).filter((x): x is NonNullable<typeof x> => !!x);
+        const use = one ? both.filter((x) => x.walled) : both.some((x) => x.walled) ? both.filter((x) => x.walled) : pass === 0 ? [] : both.filter((x) => x.len <= MAX_TIE).sort((a, b) => a.len - b.len).slice(0, 1);
         if (!use.length) continue;
         // A blade stands a little off its line; the beam starts at the column itself.
         runs = merge([...runs, ...use.map((x) => ({ h, c, a: Math.min(t0, x.t), b: Math.max(t0, x.t), wall: x.walled, ext: false }))]);
@@ -1085,6 +1088,16 @@ function compute(m: BuildingProject): StructuralDesign {
     footings.splice(pair[1], 1);
     footings.splice(pair[0], 1);
     footings.push(padFor(cols, z, { x: r2(cx / N), y: r2(cy / N) }, bearing, undefined));
+  }
+  // A pad that would lift (1.4W uplift against 1.0G with its own weight and the soil over it, BS
+  // 6399-2) is enlarged until it holds down, up to 2.0 m; beyond that the check below fails it.
+  const holdDown = (f: Footing) => f.G + f.w * f.d * (f.t * MAT.gamma + Math.max(0, depth - f.t) * 16);
+  for (const f of footings) {
+    if (f.columns.length > 1) continue;
+    while (1.4 * f.U > holdDown(f) && f.w < 2.0 - 1e-6) {
+      f.w = Math.round((f.w + 0.1) * 10) / 10;
+      f.d = f.w;
+    }
   }
   footings.sort((p, w) => (Math.abs(p.center.y - w.center.y) > 0.3 ? p.center.y - w.center.y : p.center.x - w.center.x));
   const ft = new Map<string, string>();
