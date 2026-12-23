@@ -1,7 +1,7 @@
 /**
  * Solar PV system sheet (E-101, last page), for every project with solar: what is installed and
  * where, how it is wired and protected, and what it gives. The array plan is the furnished floor
- * plan with the roof laid over it, see-through, and each module on it where it is fixed (roof slope
+ * plan with the solid roof laid over it, and each module on it where it is fixed (roof slope
  * or deck canopy), numbered by string; beside it the module data, the
  * string design checked against the inverter, the protection and the energy balance. Figures are
  * the same ones the single-line diagram and the load calculation print.
@@ -22,8 +22,8 @@ import { CIRC, COLD, COOL, dataBox, INK, INK2, INK3, L, POWER, RECT, RULE, SOLAR
 import type { DrawnPage } from './electrical';
 
 const STRING_COLORS = [SOLAR, COOL, POWER, COLD, '#8E5BB5', '#5E8C31'];
-const GLASS = '#1F3A5C';
-const ROOF_SHEET = '#DDE3E8';
+const GLASS = '#34506F';
+const ROOF_SHEET = '#E6EAEE';
 const ROOF_LINE = '#8C98A5';
 /** Grid emission factor for island diesel generation, kg CO2 per kWh (typical Maldives utility). */
 const DIESEL_CO2 = 0.75;
@@ -111,7 +111,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
   const planY = A.y + 20;
   const planW = 146;
   const planH = A.h - 20;
-  p.push(T(planX, planY + 2.6, '1. ARRAY ON THE ROOF, OVER THE FLOOR PLAN', 2, { w: 700, ls: 0.2 }));
+  p.push(T(planX, planY + 2.6, '1. ARRAY ON THE ROOF', 2, { w: 700, ls: 0.2 }));
   const pts = model.levels.flatMap((l) => l.walls.flatMap((w) => [w.start, w.end]));
   for (const s of parts) pts.push(...s.outline);
   const frame = buildFrame(model);
@@ -128,6 +128,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
     const down = h > 1e-3 * Math.abs(nz) ? { x: (nx * sg) / h, y: (ny * sg) / h } : null;
     return { pts: pl.pts, down, pitch: Math.round(((Math.atan2(h, Math.abs(nz)) * 180) / Math.PI) * 10) / 10 };
   });
+  planes.sort((a, b) => Math.max(...a.pts.map((q) => q.z)) - Math.max(...b.pts.map((q) => q.z)));
   const sloped = planes.filter((pl) => pl.down);
   const bx0 = Math.min(...pts.map((q) => q.x)) - 0.6;
   const bx1 = Math.max(...pts.map((q) => q.x)) + 0.6;
@@ -154,7 +155,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
       p.push(L(X(bx0 + 0.3), Y(a.coord), X(bx1 - 0.3), Y(a.coord), RULE, 0.15, '2 0.8 0.4 0.8'));
       p.push(CIRC(X(bx0) - 2.4, Y(a.coord), 2.1, { sw: 0.2 }) + T(X(bx0) - 2.4, Y(a.coord) + 0.7, a.label, 1.9, { w: 700, a: 'middle' }));
     }
-    // The floor plan, then the roof over it as a see-through sheet with its ribs running down the slope.
+    // The floor plan, then the solid roof over it with its ribs running down the slope, the highest last.
     const modBlocks = (withPanels ? panels : []).map((q) => ({ x0: q.x - q.width / 2, x1: q.x + q.width / 2, y0: q.y - q.depth / 2, y1: q.y + q.depth / 2 }));
     // Fall of each slope: an arrow off its low edge, clear of the modules, with room names kept off it.
     const falls = planes.flatMap((pl) => {
@@ -169,11 +170,13 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
       const v = Math.abs(d.y) > 0.5;
       return { x0: x + Math.min(0, d.x * a) - (v ? 1 / k : 3 / k), x1: x + Math.max(0, d.x * a) + (v ? b : 3 / k), y0: y + Math.min(0, d.y * a) - (v ? 0 : 3 / k), y1: y + Math.max(0, d.y * a) + (v ? 0 : 1 / k) };
     });
-    const under = planUnder(model, X, Y, k, [...modBlocks, ...fallBlocks]);
+    // Rooms under a roof are out of sight, and so are their names.
+    const roofBlocks = planes.map(({ pts: q }) => ({ x0: Math.min(...q.map((v) => v.x)), x1: Math.max(...q.map((v) => v.x)), y0: Math.min(...q.map((v) => v.y)), y1: Math.max(...q.map((v) => v.y)) }));
+    const under = planUnder(model, X, Y, k, [...roofBlocks, ...modBlocks, ...fallBlocks]);
     p.push(under.plan);
     planes.forEach((pl, i) => {
       const poly = pl.pts.map((q) => `${X(q.x).toFixed(2)},${Y(q.y).toFixed(2)}`).join(' ');
-      p.push(`<polygon points="${poly}" fill="${ROOF_SHEET}" fill-opacity="0.5" stroke="none"/>`);
+      p.push(`<polygon points="${poly}" fill="${ROOF_SHEET}" stroke="none"/>`);
       if (pl.down) {
         const d = pl.down;
         const u = { x: -d.y, y: d.x };
@@ -189,6 +192,30 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
     });
     for (const g of frame.drainage?.gutters ?? []) p.push(L(X(g.a.x), Y(g.a.y), X(g.b.x), Y(g.b.y), INK2, 0.6));
     p.push(under.names);
+    // On the bare roof, the levels of its low and high edges.
+    if (!withPanels) {
+      const seen = new Set<string>();
+      for (const { pts: q, down: d } of sloped) {
+        if (!d) continue;
+        const along = q.map((v) => v.x * d.x + v.y * d.y);
+        for (const [name, end, inward] of [['EAVE', Math.max(...along), -1], ['HIGH EDGE', Math.min(...along), 1]] as const) {
+          const e = q.filter((_, i) => Math.abs(along[i] - end) < 0.05);
+          if (e.length < 2) continue;
+          const len = Math.hypot(e[0].x - e[1].x, e[0].y - e[1].y);
+          const [mx, my, mz] = [(e[0].x + e[1].x) / 2, (e[0].y + e[1].y) / 2, e[0].z];
+          const at = `${mx.toFixed(2)},${my.toFixed(2)}`;
+          // A high edge two slopes share is a ridge.
+          const shared = name !== 'EAVE' && sloped.filter((o) => e.every((v) => o.pts.some((w) => Math.hypot(v.x - w.x, v.y - w.y, v.z - w.z) < 0.02))).length > 1;
+          const label = `${shared ? 'RIDGE' : name} +${mz.toFixed(3)}`;
+          if (seen.has(at) || len * k < label.length * 1.1) continue;
+          seen.add(at);
+          const v = Math.abs(d.y) > 0.5;
+          const x = X(mx) + d.x * inward * 2.4;
+          const y = Y(my) + d.y * inward * 2.4;
+          p.push(T(x + (v ? 0 : 0.5), y + (v ? 0.5 : 0), label, 1.5, { w: 600, a: 'middle', c: INK2, rot: v ? undefined : -90 }));
+        }
+      }
+    }
     // Canopy frames: the outline of each canopy group, dashed.
     let canopyBox: { cx0: number; cx1: number; cy0: number; cy1: number } | null = null;
     if (withPanels && canopyIdx.length) {
@@ -213,7 +240,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
       for (let n = 1; n < 6; n++) cells += tall ? `M${at(n / 6, 0)}L${at(n / 6, 1)}` : `M${at(0, n / 6)}L${at(1, n / 6)}`;
       for (let n = 1; n < 12; n++) if (n !== 6) cells += tall ? `M${at(0, n / 12)}L${at(1, n / 12)}` : `M${at(n / 12, 0)}L${at(n / 12, 1)}`;
       const mid = tall ? `M${at(0, 0.5)}L${at(1, 0.5)}` : `M${at(0.5, 0)}L${at(0.5, 1)}`;
-      p.push(`<rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${GLASS}" fill-opacity="0.8"/>`);
+      p.push(`<rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${GLASS}"/>`);
       p.push(`<path d="${cells}" fill="none" stroke="#9DB4D0" stroke-width="0.06" stroke-opacity="0.6"/><path d="${mid}" fill="none" stroke="#C9D6E6" stroke-width="0.14"/>`);
       p.push(`<rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="none" stroke="#fff" stroke-width="0.5"/><rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="none" stroke="${GLASS}" stroke-width="0.18"/>`);
       const size = Math.min(1.9, w / 4.8);
@@ -401,7 +428,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
   };
   const pitches = [...new Set(sloped.map((pl) => pl.pitch))].map((v) => `${v}°`).join(' and ');
   const pair = [
-    side(A.x, 'A. ROOF WITHOUT PANELS', false, 'bare', `Roof over the furnished floor plan: ${area.toFixed(1)} m² on plan${pitches ? `, falling ${pitches}` : ''}.`),
+    side(A.x, 'A. ROOF WITHOUT PANELS', false, 'bare', `Roof: ${area.toFixed(1)} m² on plan${pitches ? `, falling ${pitches}` : ''}.`),
     L(A.x + colW + mid / 2, A.y, A.x + colW + mid / 2, A.y + A.h - 4, RULE, 0.2),
     side(A.x + colW + mid, 'B. ROOF WITH PANELS', true, 'pv', `${panels.length} modules, ${kwp.toFixed(2)} kWp, covering ${cover.toFixed(1)} m² on plan. ${byMount.map(({ m }) => mountText[m]).join('; ')}.`),
   ].join('');
