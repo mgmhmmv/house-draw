@@ -1,4 +1,4 @@
-import { moduleOf } from '../../../model/pvModule';
+import { inverterSpec, moduleOf } from '../../../model/pvModule';
 /**
  * Electrical single-line diagram on A3, from the supply to every point: utility supply, cut-out,
  * meter, isolator, main switch, RCD, SPD, busbar and earthing in the MDB; the solar PV, inverter
@@ -11,7 +11,7 @@ import { computeElectricalSLD, type ElectricalSLDReport } from '../../../engine/
 import { computeLoadCalculation } from '../../../engine/loadCalc';
 import { areaAt, enlarge, largest, steps } from './fill';
 import { listedItems, scheduleCircuits, shortName } from '../../../engine/scheduleCircuits';
-import { solarPage } from './solar';
+import { solarPages, type TopView } from './solar';
 import { DRAWING_AREA, type LegendEntry } from '../../../export/sheet';
 import { battery, breaker, CIRC, COOL, dataBox, earth, equipPt, fanPt, fuse, heaterPt, HOT, INK, INK2, INK3, inverter, L, LIGHT, lightPt, meter, POWER, pvArray, RECT, socketPt, spd, switchPt, T, table, ticks, TW } from './svg';
 
@@ -499,7 +499,7 @@ function point(p: Pt, x: number, y: number) {
   }
 }
 
-export function electricalPages(model: BuildingProject): DrawnPage[] {
+export function electricalPages(model: BuildingProject, topView?: TopView): DrawnPage[] {
   const r = computeElectricalSLD(model);
   const lc = computeLoadCalculation(model);
   const pv = r.solarPV;
@@ -518,10 +518,7 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
   const phaseL2 = lc.isThreePhase ? demandKW / 3 : 0;
   const phaseL3 = lc.isThreePhase ? demandKW / 3 : 0;
   const worstVd = Math.max(r.maxVoltageDropPct, ...boards.map((b) => b.vdPct), 0.7);
-  const invMode = pv.batteryKWh > 0 ? 'hybrid' : 'on-grid';
-  const invAcAmps = lc.isThreePhase ? (pv.inverterKW * 1000) / (Math.sqrt(3) * 400) : (pv.inverterKW * 1000) / 230;
-  const invAcRating = [16, 20, 25, 32, 40, 50, 63].find((a) => a >= invAcAmps * 1.25) ?? 32;
-  const invAcSpec = lc.isThreePhase ? `RCBO B${invAcRating} 4P 30 mA Type A` : `RCBO B${invAcRating} 2P 30 mA Type A`;
+  const { mode: invMode, breakerA: invAcRating, acSpec: invAcSpec } = inverterSpec(pv.inverterKW, pv.batteryKWh, lc.isThreePhase);
   const invAcTicks = lc.isThreePhase ? 5 : 3;
   const invAcTag = lc.isThreePhase ? '3/N/PE' : 'L/N/PE';
   const estDailyYield = lc.solar.estDailyKWh;
@@ -1054,8 +1051,8 @@ export function electricalPages(model: BuildingProject): DrawnPage[] {
     { title: 'Electrical schedules', body: p2.join(''), legend: abbr },
     ...(split ? [{ title: 'Electrical supply and notes', body: boxes2.svg, legend: abbr }] : []),
     { title: 'Electrical load calculation', body: sheet3.body, legend: lcAbbr },
-    // Every project with solar gets a sheet on the PV system itself.
-    ...[solarPage(model, lc, r, { mode: invMode, acSpec: invAcSpec, acAmps: invAcRating })].filter((pg): pg is DrawnPage => !!pg),
+    // Every project with solar gets its roof with and without the panels, then a sheet on the PV system itself.
+    ...solarPages(model, lc, r, { mode: invMode, acSpec: invAcSpec, acAmps: invAcRating }, topView),
   ];
 }
 

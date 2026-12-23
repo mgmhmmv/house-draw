@@ -300,7 +300,7 @@ export const SchematicsView: React.FC<SchematicsViewProps> = ({
                   <line x1={722} y1={132} x2={722} y2={174} stroke="#0284c7" strokeWidth={2} />
                   <rect x={668} y={142} width={108} height={18} rx={2} fill={isLight ? '#dcfce7' : '#064e3b'} stroke="#16a34a" strokeWidth={1.1} />
                   <text x={722} y={154} textAnchor="middle" fill={isLight ? '#15803d' : '#6ee7b7'} fontSize={7.2} fontFamily="monospace" fontWeight="bold">
-                    {sld.solarPV.acBreakerSpec.split(' ')[0]} RCBO ({sld.equipmentRouting.inverterToMdbM}m)
+                    {sld.solarPV.acBreakerSpec} ({sld.equipmentRouting.inverterToMdbM}m)
                   </text>
                 </g>
               )}

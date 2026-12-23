@@ -312,7 +312,7 @@ export function calculateBOQ(project: BuildingProject): BOQReport {
     add(
       '06.03',
       '06 MEP Systems',
-      `Solar PV Array (${solar.panelCount}×${solar.panelWattage}Wp ${moduleLabel(solar)}, ${Math.round(moduleOf(solar).length * 1000)}×${Math.round(moduleOf(solar).width * 1000)} mm = ${arrayKwp}kWp), ${solar.inverterKW}kW Hybrid Inverter & ${solar.batteryKWh}kWh LiFePO4 BESS`,
+      `Solar PV Array (${solar.panelCount}×${solar.panelWattage}Wp ${moduleLabel(solar)}, ${Math.round(moduleOf(solar).length * 1000)}×${Math.round(moduleOf(solar).width * 1000)} mm = ${arrayKwp}kWp), ${solar.inverterKW}kW ${solar.batteryKWh > 0 ? `Hybrid Inverter & ${solar.batteryKWh}kWh LiFePO4 BESS` : 'On-Grid Inverter, no battery'}`,
       'sys',
       1,
       solarCost
