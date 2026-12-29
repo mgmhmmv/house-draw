@@ -1,5 +1,5 @@
 import { roomAtPoint, solveDoors } from '../../engine/doors';
-import { moduleLabel, moduleOf, pvString, stringsText } from '../../model/pvModule';
+import { moduleLabel, moduleOf, pvString, stringSizes, stringsText } from '../../model/pvModule';
 import { useState, type ReactNode } from 'react';
 import { ASSETS, assetFor, CATEGORIES } from '../drawing/assets/catalog';
 import { computePlumbingRiser } from '../../engine/mepEngine';
@@ -933,8 +933,10 @@ function SiteSelection({
 function SolarStrings({ edit, solar }: { edit: (fn: (m: BuildingProject) => void) => void; solar: ReturnType<typeof getSolarConfig> }) {
   const strings = solar.strings && solar.strings > 0 ? solar.strings : solar.panelCount >= 8 ? 2 : 1;
   const per = solar.panelsPerString && solar.panelsPerString > 0 ? solar.panelsPerString : Math.max(1, Math.ceil(solar.panelCount / strings));
-  const uneven = !solar.panelsPerString && solar.panelCount !== strings * per;
-  const voc = pvString(per, solar.module).vocColdV;
+  const sizes = stringSizes(solar);
+  const uneven = !solar.panelsPerString && sizes.some((n) => n !== sizes[0]);
+  const longest = Math.max(...sizes);
+  const voc = pvString(longest, solar.module).vocColdV;
   const set = (st: number, pp: number) =>
     edit((m) => (m.solar = { ...getSolarConfig(m), strings: st, panelsPerString: pp, panelCount: st * pp, panelOffsets: {}, columns: undefined }));
   return (
@@ -947,13 +949,13 @@ function SolarStrings({ edit, solar }: { edit: (fn: (m: BuildingProject) => void
       </Row>
       {uneven && (
         <Row label="In each string">
-          <Readout>{stringsText(solar.panelCount, strings, per)} panels</Readout>
+          <Readout>{stringsText(sizes)} panels</Readout>
         </Row>
       )}
       <Row label="String voltage">
         <Readout>
           <span className={voc > 550 ? 'text-warn' : ''}>
-            {voc.toFixed(0)} V Voc at 20 °C · {pvString(per, solar.module).vmpV.toFixed(0)} V Vmp{voc > 550 ? ' · over a typical 550 V input' : ''}
+            {voc.toFixed(0)} V Voc at 20 °C · {pvString(longest, solar.module).vmpV.toFixed(0)} V Vmp{voc > 550 ? ' · over a typical 550 V input' : ''}
           </span>
         </Readout>
       </Row>

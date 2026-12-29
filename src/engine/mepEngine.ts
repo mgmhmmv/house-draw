@@ -2,8 +2,8 @@ import { waterRoutes } from './waterRoutes';
 import { listedItems, listedPumps, scheduleCircuits } from './scheduleCircuits';
 import { fittingIn } from './furnish';
 import { rainwaterDesign } from './rainwater';
-import { computeLoadCalculation } from './loadCalc';
-import { inverterSpec, moduleLabel, pvString, stringsText } from '../model/pvModule';
+import { computeLoadCalculation, feederCableSpec } from './loadCalc';
+import { inverterSpec, moduleLabel, pvString, stringSizes, stringsText } from '../model/pvModule';
 import {
   BuildingProject,
   FloorLevel,
@@ -31,6 +31,7 @@ import {
   projectPointOnSegment,
   uid,
 } from './geometry';
+import { inPoly } from './roofParts';
 
 export { getDesignConfig, getHVACConfig, getSolarConfig } from '../model/types';
 
@@ -1070,6 +1071,45 @@ export function computeWallHuggingPath2D(
  * Computes full 2D & 3D roof-sloped, soffit-tucked, wall/corridor-hugging routes for:
  * PV Array -> HYB-INV, HYB-INV -> MDB, Utility Meter -> MDB, and HYB-INV -> BESS.
  */
+/** Ground cover over a cable buried between buildings (BS 7671 522.8.10, at least 450 mm; 600 mm where vehicles pass). */
+const DUCT_DEPTH = 0.6;
+
+/**
+ * A cable run at high level along the plan line, dropping into a buried duct wherever it crosses
+ * more than 1.5 m of open ground between buildings, so it is never strung through the air.
+ */
+export function trunkRun(level: FloorLevel, pts: Point2D[], trunkY: number): Point3D[] {
+  const near = (p: Point2D) => level.rooms.some((r) => r.polygon.length >= 3 && [[0, 0], [0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35]].some(([dx, dy]) => inPoly(r.polygon, { x: p.x + dx, y: p.y + dy })));
+  const out: Point3D[] = [];
+  const put = (p: Point2D, y: number) => out.push({ x: Number(p.x.toFixed(3)), y, z: Number(p.y.toFixed(3)) });
+  // Step along the line, noting where it is under cover.
+  const steps: { p: Point2D; corner: boolean; open: boolean }[] = [];
+  pts.forEach((p, i) => {
+    if (i) {
+      const q = pts[i - 1];
+      const n = Math.max(1, Math.ceil(Math.hypot(p.x - q.x, p.y - q.y) / 0.1));
+      for (let k = 1; k < n; k++) {
+        const s = { x: q.x + ((p.x - q.x) * k) / n, y: q.y + ((p.y - q.y) * k) / n };
+        steps.push({ p: s, corner: false, open: !near(s) });
+      }
+    }
+    steps.push({ p, corner: true, open: !near(p) });
+  });
+  const buried = -DUCT_DEPTH; // natural ground is level 0; floors are raised above it
+  for (let i = 0; i < steps.length; ) {
+    let j = i;
+    while (j + 1 < steps.length && steps[j + 1].open === steps[i].open) j++;
+    const length = steps.slice(i, j).reduce((t, s, k) => t + Math.hypot(steps[i + k + 1].p.x - s.p.x, steps[i + k + 1].p.y - s.p.y), 0);
+    if (steps[i].open && length > 1.5 && i > 0 && j < steps.length - 1) {
+      put(steps[i].p, trunkY);
+      for (let k = i; k <= j; k++) if (k === i || k === j || steps[k].corner) put(steps[k].p, buried);
+      put(steps[j].p, trunkY);
+    } else for (let k = i; k <= j; k++) if (steps[k].corner) put(steps[k].p, trunkY);
+    i = j + 1;
+  }
+  return out;
+}
+
 export function computePVAndEquipmentRoutes(
   project: BuildingProject,
   levelIndex = 0
@@ -1167,7 +1207,14 @@ export function computePVAndEquipmentRoutes(
       pvCombinerPos = roundPt({ x: b.minX + 0.35, y: b.minY - edgeOffset });
     }
   }
-  const pvCombSurf = computeRoofSurfaceAt(project, pvCombinerPos.x, pvCombinerPos.y);
+  // Beside a taller block the array can stand on a lower flat roof: measure from that roof, not the top one.
+  const onLowRoof =
+    project.roof.type === 'flat' &&
+    lastLevel !== groundLvl &&
+    !lastLevel.rooms.some((r) => r.polygon.length >= 3 && inPoly(r.polygon, { x: pvCombinerPos.x - 0.6, y: pvCombinerPos.y })) &&
+    groundLvl.rooms.some((r) => r.polygon.length >= 3 && inPoly(r.polygon, { x: pvCombinerPos.x - 0.6, y: pvCombinerPos.y }));
+  const roofAt = (x: number, y: number) => (onLowRoof ? { y3d: groundTopY + 0.2 } : computeRoofSurfaceAt(project, x, y));
+  const pvCombSurf = roofAt(pvCombinerPos.x, pvCombinerPos.y);
   const pvCombinerY3d = Number((pvCombSurf.y3d + 0.06).toFixed(3));
 
   // Build default eave transition junction box + wall-following corners for PV -> INV
@@ -1208,7 +1255,7 @@ export function computePVAndEquipmentRoutes(
 
   // Convert PV -> INV into 3D roof-contour-hugging + under-soffit + wall-hugging conduit points
   const dcWallTrunkY = Number((groundTopY - 0.16 + elevTrim).toFixed(3));
-  const roofEaveWallTopY = Number((roofEaveBaseY - 0.16 + elevTrim).toFixed(3));
+  const roofEaveWallTopY = Number(((onLowRoof ? groundTopY : roofEaveBaseY) - 0.16 + elevTrim).toFixed(3));
   const invTopY = Number((groundBaseY + 1.45 + 0.31).toFixed(3));
 
   const pvPoints3D: Point3D[] = [];
@@ -1221,7 +1268,7 @@ export function computePVAndEquipmentRoutes(
     const t = i / roofSamples;
     const sx = pvCombinerPos.x + (roofTargetPt.x - pvCombinerPos.x) * t;
     const sy = pvCombinerPos.y + (roofTargetPt.y - pvCombinerPos.y) * t;
-    const surf = computeRoofSurfaceAt(project, sx, sy);
+    const surf = roofAt(sx, sy);
     pvPoints3D.push({
       x: Number(sx.toFixed(3)),
       y: Number((surf.y3d + 0.055 + roofLift).toFixed(3)),
@@ -1244,17 +1291,10 @@ export function computePVAndEquipmentRoutes(
         z: wp0.y,
       });
     }
-    for (let i = 1; i < dcWaypoints.length; i++) {
-      pvPoints3D.push({
-        x: dcWaypoints[i].x,
-        y: dcWallTrunkY,
-        z: dcWaypoints[i].y,
-      });
-    }
+    pvPoints3D.push(...trunkRun(groundLvl, [...dcWaypoints, invPos], dcWallTrunkY).slice(1));
   } else {
     pvPoints3D.push({ x: invPos.x, y: dcWallTrunkY, z: invPos.y });
   }
-  pvPoints3D.push({ x: invPos.x, y: dcWallTrunkY, z: invPos.y });
   pvPoints3D.push({ x: invPos.x, y: invTopY, z: invPos.y });
 
   const pvToInverter: RoutePathResult = {
@@ -1273,9 +1313,7 @@ export function computePVAndEquipmentRoutes(
   const mdbTopY = Number((groundBaseY + 1.52 + 0.28).toFixed(3));
   const acPoints3D: Point3D[] = [
     { x: invPos.x, y: invTopY, z: invPos.y },
-    { x: invPos.x, y: acTrunkY, z: invPos.y },
-    ...acWaypoints.map((w) => ({ x: w.x, y: acTrunkY, z: w.y })),
-    { x: mdbPos.x, y: acTrunkY, z: mdbPos.y },
+    ...trunkRun(groundLvl, acPoints2D, acTrunkY),
     { x: mdbPos.x, y: mdbTopY, z: mdbPos.y },
   ];
   const inverterToMdb: RoutePathResult = {
@@ -1293,9 +1331,7 @@ export function computePVAndEquipmentRoutes(
   const meterTopY = Number((groundBaseY + 1.42 + 0.23).toFixed(3));
   const meterPoints3D: Point3D[] = [
     { x: meterPos.x, y: meterTopY, z: meterPos.y },
-    { x: meterPos.x, y: gridTrunkY, z: meterPos.y },
-    ...meterPts2D.slice(1, -1).map((w) => ({ x: w.x, y: gridTrunkY, z: w.y })),
-    { x: mdbPos.x, y: gridTrunkY, z: mdbPos.y },
+    ...trunkRun(groundLvl, meterPts2D, gridTrunkY),
     { x: mdbPos.x, y: mdbTopY, z: mdbPos.y },
   ];
   const meterToMdb: RoutePathResult = {
@@ -2601,15 +2637,18 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
     );
 
   const solar = getSolarConfig(project);
-  const stringsCount = solar.strings && solar.strings > 0 ? solar.strings : solar.panelCount >= 8 ? 2 : 1;
-  const panelsPerString = solar.panelsPerString && solar.panelsPerString > 0 ? solar.panelsPerString : Math.max(1, Math.ceil(solar.panelCount / stringsCount));
+  const sizes = stringSizes(solar);
+  const stringsCount = sizes.length;
+  // The longest string sets the voltages.
+  const panelsPerString = Math.max(1, ...sizes);
   const arrayKwp = Number(((solar.panelCount * solar.panelWattage) / 1000).toFixed(2));
   const str = pvString(panelsPerString, solar.module);
   const stringVocV = str.vocV;
   const stringIscA = str.iscA;
   // Same supply phase as the drawn sheets, so the breaker reads the same everywhere.
-  const pvThreePhase = computeLoadCalculation(project).isThreePhase;
-  const acBreakerSpec = inverterSpec(solar.inverterKW, solar.batteryKWh, pvThreePhase).acSpec;
+  const supply = computeLoadCalculation(project);
+  const pvThreePhase = supply.isThreePhase;
+  const { acSpec: acBreakerSpec, acCableMm } = inverterSpec(solar.inverterKW, solar.batteryKWh, pvThreePhase);
   const sunHours = hvacCfg.climateZone === 'maldives_tropical' ? 5.3 : 4.4;
   const estimatedDailyKWh = Number((arrayKwp * sunHours * 0.84).toFixed(1));
   const netGridDemandKW = Number(
@@ -2627,14 +2666,14 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
       -4
     );
     pvRow.breakerRating = acBreakerSpec;
-    pvRow.cableSpec = '3×6.0mm² CU/XLPE (H07RN-F Bi-Dir)';
+    pvRow.cableSpec = `3×${acCableMm.toFixed(1)}mm² CU/XLPE (H07RN-F Bi-Dir)`;
     if (pvThreePhase) {
       // Shared over three phases: a third of the current in each, and no drop in the neutral.
       const amps = (solar.inverterKW * 1000) / (Math.sqrt(3) * 400);
       pvRow.phase = '3-Ph';
       pvRow.designAmps = Number(amps.toFixed(1));
-      pvRow.cableSpec = '5×6.0mm² CU/XLPE (H07RN-F Bi-Dir)';
-      pvRow.voltageDropV = Number(((pvRow.cableLengthM * amps * 0.01851) / 6).toFixed(2));
+      pvRow.cableSpec = `5×${acCableMm.toFixed(1)}mm² CU/XLPE (H07RN-F Bi-Dir)`;
+      pvRow.voltageDropV = Number(((pvRow.cableLengthM * amps * 0.01851) / acCableMm).toFixed(2));
       pvRow.voltageDropPct = Number(((pvRow.voltageDropV / 230) * 100).toFixed(2));
     }
     circuits.push(pvRow);
@@ -2643,11 +2682,14 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
   const maxVoltageDropPct = Number(Math.max(...circuits.map((c) => c.voltageDropPct)).toFixed(2));
   const designCurrentAmps = Number(((diversifiedLoadKW * 1000) / (voltage * pf)).toFixed(1));
   const isThreePhase = diversifiedLoadKW > 9.5;
+  const mainA = Math.max(63, supply.isThreePhase ? supply.recommendedBreakerA : 0);
   const mainBreakerSpec = isThreePhase
-    ? `63A 4P MCCB (10kA) + 100mA Type-S RCCB (3-Ph 400V)`
+    ? `${mainA}A 4P MCCB (${mainA >= 100 ? 18 : 10}kA) + 100mA Type-S RCCB (3-Ph 400V)`
     : `${designCurrentAmps > 45 ? 63 : 50}A 2P MCB (10kA) + 30mA RCCB (230V)`;
   const supplyCableSpec = isThreePhase
-    ? '4×16mm² CU/XLPE/SWA/PVC Armored'
+    ? mainA > 63
+      ? feederCableSpec(mainA, true)
+      : '4×16mm² CU/XLPE/SWA/PVC Armored'
     : '2×16mm² + 16mm²E CU/XLPE/PVC';
 
   const groundLvl = project.levels[0];
@@ -2681,7 +2723,7 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
       arrayKwp,
       stringsCount,
       panelsPerString,
-      stringsText: stringsText(solar.panelCount, stringsCount, panelsPerString),
+      stringsText: stringsText(sizes),
       stringVocV,
       stringVocColdV: str.vocColdV,
       stringVmpV: str.vmpV,

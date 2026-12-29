@@ -50,10 +50,26 @@ export function pvString(n: number, module?: PVModuleSpec) {
 
 export const PV_MODULE_LABEL = `${PV_MODULE.maker} ${PV_MODULE.model}`;
 
+/** Panels in each string, in panel order: as set, or else shared out evenly with the last string taking the rest. */
+export function stringSizes(solar: { panelCount: number; strings?: number; panelsPerString?: number; stringSizes?: number[] }): number[] {
+  const own = solar.stringSizes;
+  if (own?.length && own.every((n) => n > 0) && own.reduce((a, b) => a + b, 0) === solar.panelCount) return own;
+  const strings = solar.strings && solar.strings > 0 ? solar.strings : solar.panelCount >= 8 ? 2 : 1;
+  const per = solar.panelsPerString && solar.panelsPerString > 0 ? solar.panelsPerString : Math.max(1, Math.ceil(solar.panelCount / strings));
+  if (solar.panelsPerString) return Array.from({ length: strings }, () => per);
+  return Array.from({ length: strings }, (_, i) => (i < strings - 1 ? Math.min(per, Math.max(0, solar.panelCount - i * per)) : Math.max(0, solar.panelCount - i * per)));
+}
+
+/** The string a panel belongs to. */
+export function stringAt(sizes: number[], index: number): number {
+  let end = 0;
+  for (let s = 0; s < sizes.length; s++) if (index < (end += sizes[s])) return s;
+  return Math.max(0, sizes.length - 1);
+}
+
 /** Strings in words: "2 × 9 panels" when they are equal, "7 + 6 panels" when they are not. */
-export function stringsText(count: number, strings: number, per: number) {
-  if (strings < 2 || count === strings * per) return `${strings} × ${per}`;
-  return Array.from({ length: strings }, (_, i) => (i < strings - 1 ? Math.min(per, Math.max(0, count - i * per)) : Math.max(0, count - i * per))).join(' + ');
+export function stringsText(sizes: number[]) {
+  return sizes.every((n) => n === sizes[0]) ? `${sizes.length} × ${sizes[0]}` : sizes.join(' + ');
 }
 
 /** The project's module and its label. */
@@ -64,12 +80,18 @@ export const moduleLabel = (solar: { module?: PVModuleSpec }) => (solar.module ?
  * The inverter in words and its AC protection, for every drawing, schedule and bill: hybrid only
  * with a battery, and a breaker at 1.25 × its output current, 4-pole on a 3-phase supply.
  */
+/** Copper XLPE multicore, three-phase: size (mm²) and current rating (A). */
+const AC_CABLE: [number, number][] = [[6, 44], [10, 60], [16, 80], [25, 105], [35, 128], [50, 154], [70, 194], [95, 233], [120, 268]];
+
 export function inverterSpec(inverterKW: number, batteryKWh: number, threePhase: boolean) {
   const amps = (inverterKW * 1000) / (threePhase ? Math.sqrt(3) * 400 : 230);
   const breakerA = [16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250].find((a) => a >= amps * 1.25) ?? 250;
   return {
     mode: batteryKWh > 0 ? ('hybrid' as const) : ('on-grid' as const),
     breakerA,
-    acSpec: `RCBO B${breakerA} ${threePhase ? '4P' : '2P'} 30 mA Type A`,
+    // RCBOs stop at 63 A: a larger inverter gets a moulded-case breaker with a separate RCD.
+    acSpec: breakerA <= 63 ? `RCBO B${breakerA} ${threePhase ? '4P' : '2P'} 30 mA Type A` : `MCCB ${breakerA}A ${threePhase ? '4P' : '2P'} + RCD 300 mA Type A`,
+    /** Copper conductor for the AC feed, mm²: carries the breaker rating (BS 7671 Table 4E2A, method B). */
+    acCableMm: AC_CABLE.find(([, a]) => a >= breakerA)?.[0] ?? 120,
   };
 }

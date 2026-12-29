@@ -87,7 +87,7 @@ export function clipToBox(poly: Point2D[], b: PlanBox): Point2D[] {
   return out;
 }
 
-const inPoly = (poly: Point2D[], p: Point2D) => {
+export const inPoly = (poly: Point2D[], p: Point2D) => {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const a = poly[i];
@@ -100,9 +100,16 @@ const inPoly = (poly: Point2D[], p: Point2D) => {
 /** Below this a section is a level slab (drainage falls only). */
 const LEVEL_DEG = 2;
 
+/** How far a section's roof runs past its walls on each side (m). */
+export function sectionOverhangs(sec: RoofSection, usual: number): Record<'N' | 'S' | 'E' | 'W', number> {
+  const all = sec.overhang ?? usual;
+  return { N: all, S: all, E: all, W: all, ...sec.overhangSides };
+}
+
 function partOf(m: BuildingProject, sec: RoofSection, no: number): RoofPart {
   const wall: PlanBox = { x0: Math.min(sec.x0, sec.x1), x1: Math.max(sec.x0, sec.x1), y0: Math.min(sec.y0, sec.y1), y1: Math.max(sec.y0, sec.y1) };
-  const oh = sec.overhang ?? m.roof.overhang;
+  const ohs = sectionOverhangs(sec, m.roof.overhang);
+  const oh = Math.max(ohs.N, ohs.S, ohs.E, ohs.W);
   const material = sec.material ?? m.roof.material;
   // The floor whose head is nearest the section's eave.
   const head = (i: number) => m.levels[i].elevation + m.levels[i].floorToFloorHeight;
@@ -144,7 +151,7 @@ function partOf(m: BuildingProject, sec: RoofSection, no: number): RoofPart {
     };
   }
 
-  const eave: PlanBox = { x0: wall.x0 - oh, x1: wall.x1 + oh, y0: wall.y0 - oh, y1: wall.y1 + oh };
+  const eave: PlanBox = { x0: wall.x0 - ohs.W, x1: wall.x1 + ohs.E, y0: wall.y0 - ohs.N, y1: wall.y1 + ohs.S };
   const outline = [{ x: eave.x0, y: eave.y0 }, { x: eave.x1, y: eave.y0 }, { x: eave.x1, y: eave.y1 }, { x: eave.x0, y: eave.y1 }];
   const W = eave.x1 - eave.x0;
   const D = eave.y1 - eave.y0;

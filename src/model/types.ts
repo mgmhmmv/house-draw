@@ -238,6 +238,8 @@ export interface SolarPVConfig {
   /** Strings wired to the inverter, and panels in each: the array is laid out one string per row. */
   strings?: number;
   panelsPerString?: number;
+  /** Panels in each string, in panel order, when they differ (e.g. strings on two roofs). Ignored unless it adds up to the panel count. */
+  stringSizes?: number[];
   /** This project's own module, when it isn't the default (see pvModule.ts). */
   module?: PVModuleSpec;
   /** Inverter phases when known from the actual inverter; otherwise follows the building's supply. */
@@ -465,6 +467,8 @@ export interface RoofSection {
   eaveZ: number;
   pitchDeg: number;
   overhang?: number;
+  /** Sides that differ from `overhang`, e.g. none where the wall stands on the plot boundary. */
+  overhangSides?: Partial<Record<'N' | 'S' | 'E' | 'W', number>>;
   /** For shed roofs: low-eave side ('S' slopes down to south, 'N' north, 'E' east, 'W' west). */
   slopeTo?: 'N' | 'S' | 'E' | 'W';
   /** For 'plane' roofs: explicit 3D polygon vertices of a single sloped roof plane. */

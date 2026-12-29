@@ -11,7 +11,7 @@
  */
 import type { BuildingProject } from '../../model/types';
 import { getSolarConfig } from '../../model/types';
-import { moduleOf } from '../../model/pvModule';
+import { stringAt, stringSizes, moduleOf } from '../../model/pvModule';
 import { computeSolarArrayLayout } from '../../engine/geometry';
 import { computeElectricalSLD, computePVAndEquipmentRoutes } from '../../engine/mepEngine';
 import { buildFrame, levelOutline } from '../drawing/model3d/faces';
@@ -85,8 +85,8 @@ export function solarExport(model: BuildingProject, meta: { projectId: string; p
   if (!solar.enabled) throw new Error('This project has no solar. Turn solar on first.');
   const layout = computeSolarArrayLayout(model);
   if (!layout.panels.length) throw new Error('The solar array has no panels.');
-  const per = solar.panelsPerString && solar.panelsPerString > 0 ? solar.panelsPerString : Math.max(1, Math.ceil(solar.panelCount / (solar.strings || 1)));
-  const nStrings = Math.ceil(layout.panels.length / per);
+  const sizes = stringSizes({ ...solar, strings: solar.strings || 1 });
+  const nStrings = sizes.filter((n) => n > 0).length;
 
   // Panel heights from the 3D frame itself (canopy, low frame or pitched roof).
   const frame = buildFrame(model);
@@ -112,7 +112,7 @@ export function solarExport(model: BuildingProject, meta: { projectId: string; p
   // Panels: centre, size as seen from above (a tilted module looks shorter up the slope),
   // clockwise rotation seen from above, and `index` = place in its string's series, 0 = the + end.
   const byString = new Map<number, typeof layout.panels>();
-  for (const p of layout.panels) byString.set(Math.floor(p.index / per), [...(byString.get(Math.floor(p.index / per)) ?? []), p]);
+  for (const p of layout.panels) byString.set(stringAt(sizes, p.index), [...(byString.get(stringAt(sizes, p.index)) ?? []), p]);
   const panels: SolarExport['geometry']['panels'] = [];
   for (const [s, list] of [...byString.entries()].sort((a, b) => a[0] - b[0])) {
     list.sort((a, b) => a.index - b.index).forEach((p, k) => {

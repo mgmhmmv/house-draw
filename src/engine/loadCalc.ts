@@ -4,6 +4,7 @@
  * maximum demand (kW & kVA), design current, main switchgear & incoming feeder sizing,
  * estimated daily energy consumption, and solar PV offset for any BuildingProject.
  */
+import { inverterSpec } from '../model/pvModule';
 import { getRoofDrainageConfig, getSolarConfig, scopeLevels, type BuildingProject, type FloorLevel, type LoadItemGroup, type LoadScheduleItem, type Room } from '../model/types';
 
 export interface LoadCategoryRow {
@@ -98,7 +99,13 @@ function nextBreaker(amps: number): number {
   return STANDARD_BREAKERS.find((b) => b >= target) ?? Math.ceil(target / 100) * 100;
 }
 
-function feederCableSpec(breakerA: number, threePhase: boolean): string {
+/** Main breaker for the demand, and never smaller than the solar inverter's own breaker: its full output can flow out through the main. */
+function supplyBreaker(model: BuildingProject, amps: number, threePhase: boolean): number {
+  const pv = getSolarConfig(model);
+  return Math.max(nextBreaker(amps), pv.enabled ? inverterSpec(pv.inverterKW, pv.batteryKWh, threePhase).breakerA : 0);
+}
+
+export function feederCableSpec(breakerA: number, threePhase: boolean): string {
   const cores = threePhase ? '4C' : '2C';
   if (breakerA <= 40) return `${cores} × 10 mm² Cu XLPE/SWA + 10 mm² PE`;
   if (breakerA <= 63) return `${cores} × 16 mm² Cu XLPE/SWA + 16 mm² PE`;
@@ -352,7 +359,7 @@ export function computeLoadCalculation(model: BuildingProject): LoadCalculationR
   const overallDiversity = totalConnectedKW > 0 ? Number((totalDemandKW / totalConnectedKW).toFixed(2)) : 0;
   const powerFactor = totalApparentKVA > 0 ? Number((totalDemandKW / totalApparentKVA).toFixed(2)) : 0.88;
   const designCurrentA = Number(((totalApparentKVA * 1000) / denom).toFixed(1));
-  const recommendedBreakerA = nextBreaker(designCurrentA);
+  const recommendedBreakerA = supplyBreaker(model, designCurrentA, isThreePhase);
   const totalDailyKWh = Number(categories.reduce((s, c) => s + c.dailyKWh, 0).toFixed(1));
   const estMonthlyKWh = Math.round(totalDailyKWh * 30);
 
@@ -646,7 +653,7 @@ function computeFromSchedule(model: BuildingProject): LoadCalculationReport {
   const totalConnectedKW = r2(lines.reduce((s, l) => s + l.connectedKW, 0));
   const totalApparentKVA = r2(totalKVA);
   const designCurrentA = r1((totalKVA * 1000) / denom);
-  const recommendedBreakerA = nextBreaker(designCurrentA);
+  const recommendedBreakerA = supplyBreaker(model, designCurrentA, isThreePhase);
   const totalDailyKWh = r1(lines.reduce((s, l) => s + l.dailyKWh, 0));
   const poles = isThreePhase ? '4P' : '2P';
   const ka = recommendedBreakerA >= 160 ? '25 kA' : recommendedBreakerA >= 100 ? '18 kA' : '10 kA';

@@ -12,6 +12,7 @@ import { FACADE_MATERIAL_OPTIONS, ROOF_MATERIAL_OPTIONS } from '../../../compone
 import { ROOM_TINT } from '../style';
 import { AssetMaterials } from '../assets/kit';
 import { furnitureObject, mepObject } from '../assets/render';
+import { isRailing } from '../../../engine/railings';
 import { roofFraming } from '../model3d/framing';
 import { siteLayout } from '../model3d/site';
 import { finishTexture } from './finishTextures';
@@ -375,7 +376,8 @@ export function buildScene(model: BuildingProject, clay: boolean): SceneParts {
     const ex = exterior.length ? { x0: Math.min(...exterior.flatMap((w) => [w.start.x, w.end.x])), x1: Math.max(...exterior.flatMap((w) => [w.start.x, w.end.x])), y0: Math.min(...exterior.flatMap((w) => [w.start.y, w.end.y])), y1: Math.max(...exterior.flatMap((w) => [w.start.y, w.end.y])) } : fp;
     const inRooms = (x: number, y: number) => lvl.rooms.some((r) => inPolygon(r.polygon, x, y));
     const outside = (x: number, y: number) => !inRooms(x, y) && (x < ex.x0 || x > ex.x1 || y < ex.y0 || y > ex.y1 || lvl.rooms.length > 0);
-    for (const f of lvl.furniture) levels[i].add(furnitureObject(f, lvl.elevation, assetMats, i === 0 ? 0 : null, outside));
+    // Balcony railings are part of the building's own faces already.
+    for (const f of lvl.furniture) if (i === 0 || !isRailing(f)) levels[i].add(furnitureObject(f, lvl.elevation, assetMats, i === 0 ? 0 : null, outside));
     const skyRooms = lvl.rooms.filter((r) => openSky(i, r));
     for (const n of lvl.mepNodes) {
       // No ceiling light or fan hanging in the open air.

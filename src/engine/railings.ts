@@ -1,7 +1,7 @@
 /**
  * Railings round balconies and roof terraces: every open edge of an outdoor room above the
  * ground floor — one with no wall on it and no room beyond it — gets a steel railing
- * (library asset `fence_railing`, 1.1 m high), set just inside the slab edge.
+ * (library asset `fence_railing`, 1.1 m high), or a glass one (`fence_glass`), set just inside the slab edge.
  */
 import type { FloorLevel, FurnitureItem, Room } from '../model/types';
 
@@ -31,10 +31,13 @@ function subtract(spans: Span[], cut: Span): Span[] {
   return out;
 }
 
+/** The railings drawn on this level are glass between posts (library asset `fence_glass`). */
+export const hasGlassRailings = (level: FloorLevel) => level.furniture.some((f) => isRailing(f) && f.type === 'fence_glass');
+
 export const isRailing = (f: FurnitureItem) => f.id.startsWith('rail-');
 
 /** Railings for one level's balconies and terraces; none on the ground floor. */
-export function balconyRailings(level: FloorLevel): FurnitureItem[] {
+export function balconyRailings(level: FloorLevel, glass = hasGlassRailings(level)): FurnitureItem[] {
   if (level.index === 0) return [];
   const rooms = level.rooms.map((r) => ({ r, b: bounds(r) }));
   const out: FurnitureItem[] = [];
@@ -73,7 +76,7 @@ export function balconyRailings(level: FloorLevel): FurnitureItem[] {
         const c = e.c + e.inward * INSET;
         out.push({
           id: `rail-${r.id}-${out.length}`,
-          type: 'fence_railing',
+          type: glass ? 'fence_glass' : 'fence_railing',
           position: e.horizontal ? { x: m, y: c } : { x: c, y: m },
           rotation: e.horizontal ? 0 : 90,
           width: Number((z - a).toFixed(3)),
@@ -85,7 +88,10 @@ export function balconyRailings(level: FloorLevel): FurnitureItem[] {
   return out;
 }
 
-/** The level with its railings regenerated (railings added by hand under other ids are kept). */
-export function withRailings(level: FloorLevel): FloorLevel {
-  return { ...level, furniture: [...level.furniture.filter((f) => !isRailing(f)), ...balconyRailings(level)] };
+/**
+ * The level with its railings regenerated (railings added by hand under other ids are kept).
+ * Glass railings stay glass unless told otherwise.
+ */
+export function withRailings(level: FloorLevel, glass = hasGlassRailings(level)): FloorLevel {
+  return { ...level, furniture: [...level.furniture.filter((f) => !isRailing(f)), ...balconyRailings(level, glass)] };
 }

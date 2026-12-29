@@ -7,7 +7,7 @@
  * the same ones the single-line diagram and the load calculation print.
  */
 import { getSolarConfig, type BuildingProject } from '../../../model/types';
-import { moduleLabel, moduleOf, pvString } from '../../../model/pvModule';
+import { moduleLabel, moduleOf, pvString, stringAt, stringSizes } from '../../../model/pvModule';
 import type { ElectricalSLDReport } from '../../../engine/mepEngine';
 import type { LoadCalculationReport } from '../../../engine/loadCalc';
 import { computeSolarArrayLayout } from '../../../engine/geometry';
@@ -85,7 +85,8 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
   // Strings, in panel order.
   const strings = pv.stringsCount > 0 ? pv.stringsCount : 1;
   const per = pv.panelsPerString > 0 ? pv.panelsPerString : panels.length;
-  const stringOf = (i: number) => Math.min(strings - 1, Math.floor(i / per));
+  const lengths = stringSizes(cfg);
+  const stringOf = (i: number) => stringAt(lengths, i);
   const str = pvString(per, mod);
 
   /* ── Key figures ────────────────────────────────────────────────── */
@@ -272,7 +273,7 @@ export function solarPages(model: BuildingProject, lc: LoadCalculationReport, r:
       p.push(`<path d="${cells}" fill="none" stroke="#9DB4D0" stroke-width="0.06" stroke-opacity="0.6"/><path d="${mid}" fill="none" stroke="#C9D6E6" stroke-width="0.14"/>`);
       p.push(`<rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="none" stroke="#fff" stroke-width="0.5"/><rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="none" stroke="${GLASS}" stroke-width="0.18"/>`);
       const size = Math.min(1.9, w / 4.8);
-      const tag = `S${si + 1}.${i - si * per + 1}`;
+      const tag = `S${si + 1}.${i - lengths.slice(0, si).reduce((a, b) => a + b, 0) + 1}`;
       const tw = tag.length * size * 0.6 + 1.2;
       p.push(RECT(X(q.x) - tw / 2, Y(q.y) - size * 0.8, tw, size * 1.6, { fill: '#fff', stroke: c, sw: 0.3, rx: 0.5 }) + T(X(q.x), Y(q.y) + size * 0.36, tag, size, { w: 700, a: 'middle', c: INK }));
     });

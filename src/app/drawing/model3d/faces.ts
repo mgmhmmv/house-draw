@@ -21,7 +21,8 @@ import { FACADE_MATERIAL_OPTIONS, ROOF_MATERIAL_OPTIONS } from '../../../compone
 import { wallFrame } from '../plan/kernel';
 import polygonClipping, { type MultiPolygon, type Polygon as PCPolygon } from 'polygon-clipping';
 import { computeSolarArrayLayout } from '../../../engine/geometry';
-import { roofParts } from '../../../engine/roofParts';
+import { hasGlassRailings } from '../../../engine/railings';
+import { inPoly, roofParts, sectionOverhangs } from '../../../engine/roofParts';
 import { tiedRuns } from '../../../engine/structure';
 
 export interface V3 {
@@ -142,6 +143,62 @@ export function levelOutline(level: FloorLevel, includeRoom: (r: FloorLevel['roo
     const b = levelBounds(level);
     return [rect(b.minX, b.minY, b.maxX, b.maxY)];
   }
+}
+
+/** Parapet walls, `t` thick, standing just inside the edge of a roof of this shape. */
+function parapetRing(outline: MultiPolygon, t = 0.15): MultiPolygon {
+  const strips: PCPolygon[] = outline.flat().flatMap((ring) =>
+    ring.slice(0, -1).map((p, i): PCPolygon => {
+      const q = ring[i + 1];
+      const L = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      const [ux, uy] = [((q[0] - p[0]) / L) * t, ((q[1] - p[1]) / L) * t];
+      const at = (e: [number, number], along: number, side: number): [number, number] => [e[0] + ux * along - uy * side, e[1] + uy * along + ux * side];
+      const a = at(p, -1, -1);
+      return [[a, at(q, 1, -1), at(q, 1, 1), at(p, -1, 1), a]];
+    })
+  );
+  if (!strips.length) return [];
+  try {
+    return polygonClipping.intersection(outline, polygonClipping.union(strips[0], ...strips.slice(1)));
+  } catch {
+    return [];
+  }
+}
+
+/** A flat roof: the slab from its soffit, and the parapet round it. */
+function flatRoofFaces(outline: MultiPolygon, soffit: number, parapet: number, fill: string): Face[] {
+  const top = soffit + 0.2;
+  return [...slabFaces(outline, soffit, top, 'fascia', fill), ...(parapet > 0.05 ? slabFaces(parapetRing(outline), top, top + parapet, 'fascia', fill) : [])].map((f) => ({ ...f, order: 2 }));
+}
+
+const inRing = (ring: [number, number][], x: number, y: number) => {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++)
+    if (ring[i][1] > y !== ring[j][1] > y && x < ((ring[j][0] - ring[i][0]) * (y - ring[i][1])) / (ring[j][1] - ring[i][1]) + ring[i][0]) inside = !inside;
+  return inside;
+};
+
+/** Flat roofs over the lower floors' rooms that no floor stands on (a single-storey wing beside a taller block). */
+export function lowerFlatRoofs(model: BuildingProject): { level: number; soffit: number; outline: MultiPolygon }[] {
+  if (model.roof.type !== 'flat' || model.roof.sections?.length) return [];
+  return model.levels.slice(0, -1).flatMap((lvl, level) => {
+    const rooms = levelOutline({ ...lvl, walls: [] }, (r) => r.category !== 'balcony' && r.category !== 'porch');
+    const above = levelOutline(model.levels[level + 1]);
+    if (!rooms.length) return [];
+    let left: MultiPolygon = [];
+    try {
+      left = above.length ? polygonClipping.difference(rooms, above) : rooms;
+    } catch {
+      return [];
+    }
+    // Slivers along a set-back wall are not roofs.
+    const outline = left.filter((poly) => {
+      const xs = poly[0].map((p) => p[0]);
+      const ys = poly[0].map((p) => p[1]);
+      return Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) > 0.6;
+    });
+    return outline.length ? [{ level, soffit: lvl.elevation + Math.max(...lvl.walls.map((w) => w.height), 2.4), outline }] : [];
+  });
 }
 
 /** A flat slab the shape of `outline`, from z0 to z1: sides, top and soffit. */
@@ -359,9 +416,11 @@ function glassRailingFaces(outline: MultiPolygon, z: number, skip: (a: { x: numb
  * Railings round the open edges of an upper floor's balconies and terraces: steel posts at no
  * more than 1.5 m, top and bottom rails and vertical bars with gaps under 100 mm, 1.1 m high, set
  * 50 mm in from the slab edge. Edges against a wall (the building, or a parapet) have none, and
- * neither does the stretch where a stair from the floor below arrives.
+ * neither does the stretch where a stair from the floor below arrives. A level whose railings are
+ * the glass kind gets toughened glass between posts at no more than 1.2 m, in a base channel under
+ * a handrail.
  */
-function balconyRailingFaces(level: FloorLevel, stairsBelow: FloorLevel['stairs'] = []): Face[] {
+export function balconyRailingFaces(level: FloorLevel, stairsBelow: FloorLevel['stairs'] = []): Face[] {
   const arrivals = stairsBelow.map((s) => {
     const f = stairFootprint(s);
     const horiz = f.arrival === 'N' || f.arrival === 'S';
@@ -372,6 +431,7 @@ function balconyRailingFaces(level: FloorLevel, stairsBelow: FloorLevel['stairs'
   const H = 1.1;
   const inset = 0.05;
   const steel = '#3A3F44';
+  const glazed = hasGlassRailings(level);
   const z = level.elevation;
   for (const r of level.rooms) {
     if ((r.category !== 'balcony' && r.category !== 'porch') || r.polygon.length < 3) continue;
@@ -423,14 +483,19 @@ function balconyRailingFaces(level: FloorLevel, stairsBelow: FloorLevel['stairs'
       for (const [s0, s1] of free) {
         const len = s1 - s0;
         if (len < 0.3) continue;
-        const bar = (u0: number, u1: number, t: number, z0: number, z1: number) =>
-          out.push(...(horiz ? box(u0, line - t / 2, z0, u1, line + t / 2, z1, 'frame', steel, 2) : box(line - t / 2, u0, z0, line + t / 2, u1, z1, 'frame', steel, 2)));
+        const bar = (u0: number, u1: number, t: number, z0: number, z1: number, kind: FaceKind = 'frame', fill = steel) =>
+          out.push(...(horiz ? box(u0, line - t / 2, z0, u1, line + t / 2, z1, kind, fill, 2) : box(line - t / 2, u0, z0, line + t / 2, u1, z1, kind, fill, 2)));
         bar(s0, s1, 0.05, z + H - 0.05, z + H); // top rail
-        bar(s0, s1, 0.04, z + 0.08, z + 0.12); // bottom rail
-        const posts = Math.max(1, Math.ceil(len / 1.5));
+        if (glazed) bar(s0, s1, 0.06, z, z + 0.1); // base channel
+        else bar(s0, s1, 0.04, z + 0.08, z + 0.12); // bottom rail
+        const posts = Math.max(1, Math.ceil(len / (glazed ? 1.2 : 1.5)));
         for (let k = 0; k <= posts; k++) {
           const u = s0 + (len * k) / posts;
           bar(Math.max(s0, u - 0.025), Math.min(s1, u + 0.025), 0.05, z, z + H - 0.05);
+        }
+        if (glazed) {
+          for (let k = 0; k < posts; k++) bar(s0 + (len * k) / posts + 0.03, s0 + (len * (k + 1)) / posts - 0.03, 0.012, z + 0.1, z + H - 0.05, 'glass', '#CFE3EA');
+          continue;
         }
         const n = Math.ceil(len / 0.11);
         for (let k = 1; k < n; k++) {
@@ -725,11 +790,11 @@ function roofFaces(model: BuildingProject, top: FloorLevel, eaveZ: number): { fa
   if (r.sections && r.sections.length > 0) {
     let maxRidge = eaveZ;
     for (const sec of r.sections) {
-      const soh = sec.overhang ?? r.overhang;
-      const sx0 = sec.x0 - soh;
-      const sx1 = sec.x1 + soh;
-      const sy0 = sec.y0 - soh;
-      const sy1 = sec.y1 + soh;
+      const soh = sectionOverhangs(sec, r.overhang);
+      const sx0 = sec.x0 - soh.W;
+      const sx1 = sec.x1 + soh.E;
+      const sy0 = sec.y0 - soh.N;
+      const sy1 = sec.y1 + soh.S;
       const sW = sx1 - sx0;
       const sD = sy1 - sy0;
       const sTan = Math.tan((Math.max(2, sec.pitchDeg) * Math.PI) / 180);
@@ -869,7 +934,9 @@ function roofFaces(model: BuildingProject, top: FloorLevel, eaveZ: number): { fa
     // a covered deck (porch) on the top floor is under it.
     const covered = levelOutline(topLevel, (rm) => rm.category !== 'balcony', true);
     const outline = r.deck ? cutStairs(covered, topLevel.stairs) : covered;
-    faces.push(...slabFaces(outline, eaveZ, para, 'fascia', wallFill).map((f) => ({ ...f, order: 2 })));
+    // A deck's floor is level with the top of its edge; any other flat roof lies behind its parapet.
+    faces.push(...(r.deck ? slabFaces(outline, eaveZ, para, 'fascia', wallFill).map((f) => ({ ...f, order: 2 })) : flatRoofFaces(outline, eaveZ, r.parapetHeight, wallFill)));
+    for (const low of lowerFlatRoofs(model)) faces.push(...flatRoofFaces(low.outline, low.soffit, r.parapetHeight, wallFill));
     if (r.deck) {
       // Leave the balustrade open where the stair arrives on the deck.
       const arrivals = topLevel.stairs.map(stairFootprint);
@@ -883,15 +950,10 @@ function roofFaces(model: BuildingProject, top: FloorLevel, eaveZ: number): { fa
     }
     // Panels over the roof stand on it; panels moved out over the open terrace below stand on the terrace floor.
     const onRoof = (x: number, y: number) =>
-      covered.some((poly) => {
-        const ring = poly[0];
-        let inside = false;
-        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++)
-          if (ring[i][1] > y !== ring[j][1] > y && x < ((ring[j][0] - ring[i][0]) * (y - ring[i][1])) / (ring[j][1] - ring[i][1]) + ring[i][0]) inside = !inside;
-        return inside;
-      });
-    faces.push(...flatSolarFaces(model, para, !!r.deck, onRoof, topLevel.elevation));
+      covered.some((poly) => inRing(poly[0], x, y));
+    faces.push(...flatSolarFaces(model, r.deck ? para : top, !!r.deck, onRoof, topLevel.elevation));
     planes.push({ pts: [v(b.minX, b.minY, top), v(b.maxX, b.minY, top), v(b.maxX, b.maxY, top), v(b.minX, b.maxY, top)] });
+    for (const low of lowerFlatRoofs(model)) for (const poly of low.outline) planes.push({ pts: poly[0].slice(0, -1).map(([x, y]) => v(x, y, low.soffit + 0.2)) });
     return { faces, ridgeZ: para, planes };
   }
 
@@ -1301,23 +1363,29 @@ function flatSolarFaces(model: BuildingProject, roofZ: number, deck: boolean, on
   if (!cfg.enabled) return [];
   const layout = computeSolarArrayLayout(model);
   if (!layout.panels.length) return [];
-  const groups = canopyGroups(layout.panels);
-  return groups.flatMap((g) => {
-    const cx = g.reduce((s, p) => s + p.x, 0) / g.length;
-    const cy = g.reduce((s, p) => s + p.y, 0) / g.length;
-    // Off the roof: a canopy on the terrace floor below (always raised, so people walk under it).
-    return onRoof(cx, cy) ? canopyFaces(g, roofZ, deck) : canopyFaces(g, lowerZ, true);
-  });
+  const parapet = Math.max(0, model.roof.parapetHeight);
+  const lows = lowerFlatRoofs(model);
+  const lowAt = (p: SolarPanel) => lows.findIndex((r) => r.outline.some((poly) => inRing(poly[0], p.x, p.y)));
+  const main = layout.panels.filter((p) => onRoof(p.x, p.y));
+  const rest = layout.panels.filter((p) => !onRoof(p.x, p.y));
+  return [
+    ...canopyGroups(main).flatMap((g) => canopyFaces(g, roofZ, deck, deck ? 0 : parapet)),
+    // On a lower flat roof: low frames there too.
+    ...lows.flatMap((r, i) => canopyGroups(rest.filter((p) => lowAt(p) === i)).flatMap((g) => canopyFaces(g, r.soffit + 0.2, false, parapet))),
+    // Off every roof: a canopy on the terrace floor below (always raised, so people walk under it).
+    ...canopyGroups(rest.filter((p) => lowAt(p) < 0)).flatMap((g) => canopyFaces(g, lowerZ, true)),
+  ];
 }
 
 /** One canopy (or low frame) under a group of panels. */
-function canopyFaces(panels: ReturnType<typeof computeSolarArrayLayout>['panels'], roofZ: number, deck: boolean): Face[] {
+function canopyFaces(panels: ReturnType<typeof computeSolarArrayLayout>['panels'], roofZ: number, deck: boolean, parapet = 0): Face[] {
   const faces: Face[] = [];
   const tilt = Math.tan((5 * Math.PI) / 180);
   const ys = panels.flatMap((p) => [p.y - p.depth / 2, p.y + p.depth / 2]);
   const xs = panels.flatMap((p) => [p.x - p.width / 2, p.x + p.width / 2]);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-  const base = roofZ + (deck ? 2.6 : 0.25);
+  // Behind a parapet the frame lifts the panels just clear of it, out of its shade.
+  const base = roofZ + (deck ? 2.6 : parapet + 0.25);
   // Higher at the north edge, falling to the south.
   const zAt = (y: number) => base + (maxY - y) * tilt;
   for (const p of panels) {
@@ -1359,7 +1427,9 @@ function canopyFaces(panels: ReturnType<typeof computeSolarArrayLayout>['panels'
   for (const x of lineXs) faces.push(...slopedMember(v(x, y0, zAt(y0) - railH), v(x, y1, zAt(y1) - railH), 0.075, rafterH, 'frame', GI));
   // Beams and posts on lines across the array (north, middle on a deck canopy, south): the
   // solar frame is its own steel structure, standing on the roof slab.
-  const beamYs = deck ? [minY + 0.4, (minY + maxY) / 2, maxY - 0.4] : [minY + 0.4, maxY - 0.4];
+  // Low frames get a beam line at least every 2.6 m, so a frame several rows deep is not left spanning wall to wall.
+  const spans = deck ? 2 : Math.max(1, Math.ceil((maxY - minY - 0.8) / 2.6));
+  const beamYs = Array.from({ length: spans + 1 }, (_, k) => minY + 0.4 + ((maxY - minY - 0.8) * k) / spans);
   for (const y of beamYs) {
     const top = zAt(y) - railH - rafterH;
     faces.push(...box(minX + 0.1, y - 0.05, top - beamH, maxX - 0.1, y + 0.05, top, 'frame', GI, 2));
@@ -1434,11 +1504,32 @@ function solarFaces(model: BuildingProject, planes: { pts: V3[] }[]): Face[] {
   return faces;
 }
 
+/** Is this point inside a wall that runs up to the slab or beam above? */
+const inFullWall = (lvl: FloorLevel, x: number, y: number) =>
+  lvl.walls.some((w) => {
+    const len = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) || 1;
+    const t = ((x - w.start.x) * (w.end.x - w.start.x) + (y - w.start.y) * (w.end.y - w.start.y)) / len;
+    const d = Math.abs((x - w.start.x) * (w.end.y - w.start.y) - (y - w.start.y) * (w.end.x - w.start.x)) / len;
+    return w.height >= lvl.floorToFloorHeight - 0.4 && t > -0.12 && t < len + 0.12 && d < 0.12;
+  });
+
+/** Free-standing columns under an upper floor (an open ground floor, a lobby): no wall hides them there. */
+export function openFloorColumns(model: BuildingProject, i: number, fill: string): Face[] {
+  const lvl = model.levels[i];
+  const above = model.levels[i + 1];
+  if (!above) return [];
+  const z0 = lvl.elevation;
+  const z1 = above.elevation - lvl.slabThickness;
+  return lvl.columns
+    .filter(({ position: p }) => !inFullWall(lvl, p.x, p.y) && above.rooms.some((r) => r.polygon.length >= 3 && [[0, 0], [0.2, 0.2], [-0.2, 0.2], [0.2, -0.2], [-0.2, -0.2]].some(([dx, dy]) => inPoly(r.polygon, { x: p.x + dx, y: p.y + dy }))))
+    .flatMap(({ position: p, width: w, depth: d }) => box(p.x - w / 2, p.y - d / 2, z0, p.x + w / 2, p.y + d / 2, z1, 'wall', fill, 1));
+}
+
 /**
  * The posts and beams that carry a sloping roof plane over open floor (a deck or terrace): nothing
  * else hides or holds it there. Where a full-height wall stands they are inside the wall.
  */
-function openRoofFrame(model: BuildingProject, fill: string): Face[] {
+export function openRoofFrame(model: BuildingProject, fill: string): Face[] {
   const faces: Face[] = [];
   const seen = new Set<string>();
   const add = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
@@ -1448,17 +1539,11 @@ function openRoofFrame(model: BuildingProject, fill: string): Face[] {
     faces.push(...box(x0, y0, z0, x1, y1, z1, 'wall', fill, 1), { kind: 'wall', fill, order: 1, n: v(0, 0, -1), pts: [v(x0, y1, z0), v(x1, y1, z0), v(x1, y0, z0), v(x0, y0, z0)] });
   };
   for (const part of roofParts(model)) {
-    if (part.section.type !== 'plane' || !part.pitched) continue;
+    if ((part.section.type !== 'plane' && part.section.type !== 'shed') || !part.pitched) continue;
     const lvl = model.levels[part.level];
     const head = lvl.elevation + lvl.floorToFloorHeight;
     const { eave: e, wall: w0 } = part;
-    const walled = (x: number, y: number) =>
-      lvl.walls.some((w) => {
-        const len = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) || 1;
-        const t = ((x - w.start.x) * (w.end.x - w.start.x) + (y - w.start.y) * (w.end.y - w.start.y)) / len;
-        const d = Math.abs((x - w.start.x) * (w.end.y - w.start.y) - (y - w.start.y) * (w.end.x - w.start.x)) / len;
-        return w.height >= lvl.floorToFloorHeight - 0.4 && t > -0.12 && t < len + 0.12 && d < 0.12;
-      });
+    const walled = (x: number, y: number) => inFullWall(lvl, x, y);
     for (const r of tiedRuns(model, part.level)) {
       const [c0, c1, a0, a1] = r.h ? [e.y0, e.y1, w0.x0, w0.x1] : [e.x0, e.x1, w0.y0, w0.y1];
       if (r.c < c0 - 0.35 || r.c > c1 + 0.35) continue;
@@ -1493,7 +1578,7 @@ export function buildFrame(model: BuildingProject): BuildingFrame {
 
   let eaveZ = 3;
   model.levels.forEach((lvl, i) => {
-    faces.push(...wallFaces(lvl, pal));
+    faces.push(...wallFaces(lvl, pal), ...openFloorColumns(model, i, wallFill));
     if (i > 0) faces.push(...balconyRailingFaces(lvl, model.levels[i - 1].stairs));
     const top = lvl.elevation + Math.max(...lvl.walls.map((w) => w.height), 2.8);
     eaveZ = Math.max(eaveZ, top);

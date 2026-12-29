@@ -210,7 +210,7 @@ export function checkProject(m: BuildingProject): Check[] {
         const room = roomAtPoint(up, c);
         const spots = [c, g.toPlan(-0.45, t0 + out * step), g.toPlan(g.U + 0.45, t0 + out * step), g.toPlan(g.U / 2, t0 + out * (step + 1.0))];
         const free = (p: { x: number; y: number }) => !up.walls.some((w) => segmentIntersection(c, p, w.start, w.end));
-        const reach = !!room && spots.some((p, k) => { const r = roomAtPoint(up, p); return !!r && ['hallway', 'living', 'dining'].includes(r.category) && !/stair/i.test(r.name) && (k === 0 || free(p)); });
+        const reach = !!room && spots.some((p, k) => { const r = roomAtPoint(up, p); return !!r && ((['hallway', 'living', 'dining'].includes(r.category) && !/stair/i.test(r.name)) || (['porch', 'balcony'].includes(r.category) && /walkway|landing|gallery/i.test(r.name))) && (k === 0 || free(p)); });
         const door = !!room && up.openings.some((o) => { const w = up.walls.find((x) => x.id === o.wallId); if (!w || o.kind !== 'door') return false; const q = { x: w.start.x + (w.end.x - w.start.x) * o.offset, y: w.start.y + (w.end.y - w.start.y) * o.offset }; return Math.hypot(q.x - c.x, q.y - c.y) < g.U; });
         add({ group: 'Stairs', item: name, requirement: 'Arrives at a landing open to the hall above', actual: reach || door ? 'Reaches the hall' : 'The head of the stair is closed in', status: reach || door ? 'pass' : 'fail', ref: 'AD K 1.20', id: s.id, level: i });
       }
@@ -265,7 +265,8 @@ export function checkProject(m: BuildingProject): Check[] {
       }
       if (r.category === 'bathroom') {
         const open = roomOpenings(lvl, r.id, m);
-        add({ group: 'Light & air', item: r.name, requirement: 'Window, or 15 l/s mechanical extract', actual: open.win.length ? 'Window' : 'Extract fan needed', status: open.win.length ? 'pass' : 'review', ref: STD.vent.ref, id: r.id, level: i });
+        const fan = lvl.mepNodes.some((n) => n.label === 'EF' && n.roomId === r.id);
+        add({ group: 'Light & air', item: r.name, requirement: 'Window, or 15 l/s mechanical extract', actual: open.win.length ? 'Window' : fan ? 'Extract fan' : 'Extract fan needed', status: open.win.length || fan ? 'pass' : 'review', ref: STD.vent.ref, id: r.id, level: i });
       }
     }
     /* Safety */
@@ -276,7 +277,7 @@ export function checkProject(m: BuildingProject): Check[] {
     if (low.length) add({ group: 'Safety', item: `${lvl.name}: glazing`, requirement: 'Safety glazing below 800 mm, and to 1500 mm in and beside doors', actual: `${low.length} opening${low.length > 1 ? 's' : ''}: specify BS EN 12600 class 1C1/1B1`, status: 'review', ref: 'AD K 5.1, Diagram 5.1; BS 6262-4', level: i });
     const bal = lvl.rooms.filter((r) => r.category === 'balcony' || (r.category === 'porch' && i > 0));
     if (bal.length) {
-      const rails = lvl.furniture.filter((f) => /rail/i.test(f.type));
+      const rails = lvl.furniture.filter((f) => /rail|fence_glass/i.test(f.type));
       add({ group: 'Safety', item: `${lvl.name}: balconies`, requirement: 'Guarding 1100 mm, no gap a 100 mm sphere passes', actual: rails.length ? `${rails.length} railing runs, ${mm(Math.min(...rails.map((f) => f.height ?? 1.1)) * 1000)}` : 'No railings drawn', status: rails.length && rails.every((f) => (f.height ?? 1.1) >= 1.099) ? 'pass' : 'fail', ref: STD.guard.ref, level: i });
     }
     const sd = lvl.mepNodes.filter((n) => /^(SD|smoke)/i.test(n.label ?? '')).length;
