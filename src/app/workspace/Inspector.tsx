@@ -1,5 +1,5 @@
 import { roomAtPoint, solveDoors } from '../../engine/doors';
-import { moduleLabel, moduleOf, pvString } from '../../model/pvModule';
+import { moduleLabel, moduleOf, pvString, stringsText } from '../../model/pvModule';
 import { useState, type ReactNode } from 'react';
 import { ASSETS, assetFor, CATEGORIES } from '../drawing/assets/catalog';
 import { computePlumbingRiser } from '../../engine/mepEngine';
@@ -933,6 +933,7 @@ function SiteSelection({
 function SolarStrings({ edit, solar }: { edit: (fn: (m: BuildingProject) => void) => void; solar: ReturnType<typeof getSolarConfig> }) {
   const strings = solar.strings && solar.strings > 0 ? solar.strings : solar.panelCount >= 8 ? 2 : 1;
   const per = solar.panelsPerString && solar.panelsPerString > 0 ? solar.panelsPerString : Math.max(1, Math.ceil(solar.panelCount / strings));
+  const uneven = !solar.panelsPerString && solar.panelCount !== strings * per;
   const voc = pvString(per, solar.module).vocColdV;
   const set = (st: number, pp: number) =>
     edit((m) => (m.solar = { ...getSolarConfig(m), strings: st, panelsPerString: pp, panelCount: st * pp, panelOffsets: {}, columns: undefined }));
@@ -944,6 +945,11 @@ function SolarStrings({ edit, solar }: { edit: (fn: (m: BuildingProject) => void
       <Row label="Panels per string">
         <Num value={per} step={1} min={1} max={24} onChange={(v) => set(strings, Math.max(1, Math.round(v)))} />
       </Row>
+      {uneven && (
+        <Row label="In each string">
+          <Readout>{stringsText(solar.panelCount, strings, per)} panels</Readout>
+        </Row>
+      )}
       <Row label="String voltage">
         <Readout>
           <span className={voc > 550 ? 'text-warn' : ''}>
@@ -970,7 +976,7 @@ function SolarStrings({ edit, solar }: { edit: (fn: (m: BuildingProject) => void
         <Button
           size="sm"
           variant="secondary"
-          onClick={() => edit((m) => (m.solar = { ...getSolarConfig(m), strings, panelsPerString: per, panelCount: strings * per, panelOffsets: {}, columns: undefined, offsetX: 0, offsetY: 0 }))}
+          onClick={() => edit((m) => (m.solar = { ...getSolarConfig(m), strings, ...(uneven ? { columns: per } : { panelsPerString: per, panelCount: strings * per, columns: undefined }), panelOffsets: {}, offsetX: 0, offsetY: 0 }))}
         >
           Auto-arrange · one string per row
         </Button>

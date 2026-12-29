@@ -326,7 +326,7 @@ export function contractBoq(m: BuildingProject): ContractBoq {
       put('pv_mount', top, panels);
       put('pv_inverter', COMMON, pv.inverterKW, { text: `${pv.batteryKWh > 0 ? 'Hybrid' : 'Grid-tied'} inverter, ${pv.inverterKW} kW` });
       put('pv_battery', COMMON, pv.batteryKWh, { text: `Lithium battery storage, ${pv.batteryKWh} kWh` });
-      put('pv_dc', COMMON, strings || Math.max(1, Math.ceil(panels / 12)));
+      put('pv_dc', COMMON, strings || pv.strings || Math.max(1, Math.ceil(panels / 12)));
       put('pv_ac', COMMON, 1);
       put('pv_earth', COMMON, 1);
       put('pv_commission', COMMON, 1);

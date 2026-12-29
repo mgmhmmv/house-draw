@@ -319,6 +319,15 @@ test('the contract bill carries the solar system as configured, and nothing when
   assert.equal(q(contractBoq({ ...on, solar: { ...on.solar, batteryKWh: 0 } }), 'pv_battery'), 0);
   assert.equal(contractBoq({ ...on, solar: { ...on.solar, enabled: false } }).bills.find((x) => x.bill === '3.5')!.total, 0);
 });
+test('strings that are not equal keep their panel count: 13 in two strings is 7 + 6, never 14', () => {
+  const m = buildFromDesign(one, meta);
+  const on = { ...m, solar: { ...m.solar!, enabled: true, panelCount: 13, strings: 2, panelsPerString: undefined, columns: 7, panelWattage: 590, inverterKW: 8, batteryKWh: 0 } };
+  const pv = computeElectricalSLD(on).solarPV;
+  assert.equal(pv.stringsText, '7 + 6');
+  assert.equal(pv.arrayKwp, 7.67);
+  const lines = contractBoq(on).lines;
+  assert.deepEqual(['pv_panel', 'pv_dc'].map((k) => lines.filter((l) => l.key === k).reduce((t, l) => t + l.qty, 0)), [13, 2]);
+});
 test('switching solar on places the inverter and battery clear of doors, and off removes them', () => {
   for (const d of [one, two, reported]) {
     const off = buildFromDesign({ ...d, services: { ...d.services, solar: false } }, meta);

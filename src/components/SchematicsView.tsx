@@ -125,7 +125,7 @@ export const SchematicsView: React.FC<SchematicsViewProps> = ({
             {solar.enabled && (
               <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300">
                 <span>
-                  Strings: <strong className="text-cyan-300">{sld.solarPV.stringsCount}×{sld.solarPV.panelsPerString}</strong> ({sld.solarPV.stringVocV}V Voc)
+                  Strings: <strong className="text-cyan-300">{sld.solarPV.stringsText}</strong> ({sld.solarPV.stringVocV}V Voc)
                 </span>
                 <span>
                   Yield: <strong className="text-emerald-300">{sld.solarPV.estimatedDailyKWh} kWh/day</strong>

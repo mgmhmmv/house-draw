@@ -579,7 +579,7 @@ export function electricalPages(model: BuildingProject, topView?: TopView): Draw
   if (pv.enabled) {
     p.push(pvArray(px - 10, 27, 20, 8));
     p.push(T(px + 13.5, 30, `PV GENERATOR ${pv.arrayKwp.toFixed(2)} kWp`, 1.5, { w: 700 }));
-    p.push(T(px + 13.5, 32.4, `${pv.panelCount} × ${pv.module} ${pv.panelWattage} Wp, ${pv.stringsCount} string${pv.stringsCount > 1 ? 's' : ''} × ${pv.panelsPerString}`, 1.3, { c: INK2 }));
+    p.push(T(px + 13.5, 32.4, `${pv.panelCount} × ${pv.module} ${pv.panelWattage} Wp, ${pv.stringsCount} string${pv.stringsCount > 1 ? 's' : ''}: ${pv.stringsText}`, 1.3, { c: INK2 }));
     p.push(T(px + 13.5, 34.6, `Voc ${pv.stringVocV} V · Vmp ${pv.stringVmpV} V · Isc ${pv.stringIscA} A · ${pv.stringFuseSpec.split(' ').slice(0, 2).join(' ')} fuse`, 1.3, { c: INK2 }));
     p.push(L(px, 35, px, 39) + breaker(px, 39, 'isolator') + T(px + 3, 42.4, `DC switch-disconnector ${pv.dcIsolatorSpec.replace(/^\d+A\s*/, '')}`, 1.25, { c: INK2 }));
     p.push(T(px - 2, 37.6, pv.dcCableSpec.split(' ')[0] ?? '', 1.2, { c: INK3, a: 'end' }));
@@ -747,7 +747,7 @@ export function electricalPages(model: BuildingProject, topView?: TopView): Draw
     const sol = dataBox(dx, dy, bw, pv.batteryKWh > 0 ? 'Solar PV and battery' : 'Solar PV (on-grid)', [
       ['Array', `${pv.panelCount} × ${pv.panelWattage} Wp = ${pv.arrayKwp.toFixed(2)} kWp`],
       ['Module', `${pv.module}, ${Math.round(moduleOf(getSolarConfig(model)).length * 1000)}×${Math.round(moduleOf(getSolarConfig(model)).width * 1000)} mm`],
-      ['Strings', `${pv.stringsCount} × ${pv.panelsPerString} panels`],
+      ['Strings', `${pv.stringsText} panels`],
       ['String Voc / Isc', `${pv.stringVocV} V / ${pv.stringIscA} A`],
       ['String fuse', pv.stringFuseSpec],
       ['DC cable', pv.dcCableSpec],

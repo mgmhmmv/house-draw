@@ -138,7 +138,7 @@ export function ShareToIsleposDialog({
       {data && (
         <div className="rounded-[12px] border border-line p-3">
           <div className="mb-2 text-[13px] font-medium text-ink">
-            {data.system.strings.length} strings × {data.system.strings[0]?.panelsInSeries} × {data.panel.wp} W {data.panel.model} · {data.system.inverterKw} kW inverter · {data.system.phase}-phase
+            {data.system.strings.length} strings ({data.system.strings.map((s) => s.panelsInSeries).join(' + ')}) × {data.panel.wp} W {data.panel.model} · {data.system.inverterKw} kW inverter · {data.system.phase}-phase
           </div>
           <table className="w-full text-[13px] text-ink-2">
             <thead>

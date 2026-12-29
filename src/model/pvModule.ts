@@ -50,6 +50,12 @@ export function pvString(n: number, module?: PVModuleSpec) {
 
 export const PV_MODULE_LABEL = `${PV_MODULE.maker} ${PV_MODULE.model}`;
 
+/** Strings in words: "2 × 9 panels" when they are equal, "7 + 6 panels" when they are not. */
+export function stringsText(count: number, strings: number, per: number) {
+  if (strings < 2 || count === strings * per) return `${strings} × ${per}`;
+  return Array.from({ length: strings }, (_, i) => (i < strings - 1 ? Math.min(per, Math.max(0, count - i * per)) : Math.max(0, count - i * per))).join(' + ');
+}
+
 /** The project's module and its label. */
 export const moduleOf = (solar: { module?: PVModuleSpec }): PVModuleSpec => solar.module ?? PV_MODULE;
 export const moduleLabel = (solar: { module?: PVModuleSpec }) => (solar.module ? [solar.module.maker, solar.module.model].filter(Boolean).join(' ') : PV_MODULE_LABEL);

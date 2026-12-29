@@ -3,7 +3,7 @@ import { listedItems, listedPumps, scheduleCircuits } from './scheduleCircuits';
 import { fittingIn } from './furnish';
 import { rainwaterDesign } from './rainwater';
 import { computeLoadCalculation } from './loadCalc';
-import { inverterSpec, moduleLabel, pvString } from '../model/pvModule';
+import { inverterSpec, moduleLabel, pvString, stringsText } from '../model/pvModule';
 import {
   BuildingProject,
   FloorLevel,
@@ -97,7 +97,10 @@ export interface SolarPVReport {
   panelWattage: number;
   arrayKwp: number;
   stringsCount: number;
+  /** Panels in the longest string. */
   panelsPerString: number;
+  /** "2 × 9", or "7 + 6" when the strings are not equal. */
+  stringsText: string;
   stringVocV: number;
   /** String Voc at the coolest cell temperature (20 °C). */
   stringVocColdV: number;
@@ -2678,6 +2681,7 @@ export function computeElectricalSLD(project: BuildingProject): ElectricalSLDRep
       arrayKwp,
       stringsCount,
       panelsPerString,
+      stringsText: stringsText(solar.panelCount, stringsCount, panelsPerString),
       stringVocV,
       stringVocColdV: str.vocColdV,
       stringVmpV: str.vmpV,
